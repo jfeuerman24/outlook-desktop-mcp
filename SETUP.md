@@ -6,8 +6,9 @@
 > Code's terminal, and for troubleshooting.
 
 This gives Claude a live, local connection to your classic Outlook. Nothing leaves your PC except
-what Claude reads into the conversation, exactly as if you had pasted it. Claude can never send
-anything: at most it writes drafts, which wait in Outlook for you to check and send yourself.
+what Claude reads into the conversation, exactly as if you had pasted it. Claude sends
+nothing unless you ask for sending to be switched on: it writes drafts, which wait in Outlook for
+you to check and send yourself.
 
 Allow about ten minutes. This assumes you use both Claude Code (the VS Code extension or the
 `claude` command line) and the Claude desktop app, and connects the server to each. The install
@@ -158,7 +159,7 @@ In a new Claude conversation:
 - "Read the newest one and give me the whole thread."
 - "Draft a reply saying I'll have the numbers by Thursday." Claude shows the thread context and
   the reply in the chat first; once you agree, the reply is saved to Drafts. Open it there and
-  press Send. Claude cannot send it for you.
+  press Send. Claude does not send it unless you have switched sending on (README, *Sending*).
 - "Open that email in Outlook." The message opens in its own Outlook window.
 
 ## Updating

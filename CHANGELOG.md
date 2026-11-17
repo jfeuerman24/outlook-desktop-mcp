@@ -3,6 +3,36 @@
 All notable changes to this fork. The version is in `pyproject.toml` and
 `outlook_desktop_mcp.__version__`; `outlook-desktop-mcp.exe --version` and `health_check` report it.
 
+## 0.13.0 - 2026-11-17
+
+### Added
+- **Sending, off by default.** `send_drafts` sends the unsent emails in one account's Drafts
+  folder, all of them or the oldest `limit`, one at a time with a random pause between
+  (`send_delay_min_s` to `send_delay_max_s`, 20 to 45 seconds), as the Double Tap scripts
+  did. Three things stand between a request and an email going out:
+  - the `allow_send` setting, which is off until the user asks for sending;
+  - a listing call: without a `confirm_token` the tool sends nothing and returns the drafts
+    that would go, for Claude to show and ask about;
+  - the token: the second call sends exactly the drafts that were listed, so one written
+    after the listing does not go. A token works once and for 30 minutes.
+
+  The batch runs in the background, so the call returns at once and a long batch is not cut
+  off by the tool time limit. `send_status` reports progress and `cancel_send` stops the
+  emails not sent yet. A draft that has left Drafts, has no recipient or has one Outlook
+  cannot resolve is skipped and reported. A draft selected in Outlook's reading pane, which
+  Outlook will not send, goes as a copy and the original is removed. If Outlook stops
+  answering mid-send the batch stops and says to check Sent Items. Closing Claude or Outlook
+  ends the batch; unsent drafts stay in Drafts. Meeting invitations are still never sent.
+- **`draft_reply` takes `cc` and `bcc`**, added to the recipients Outlook's reply already
+  has; someone the reply put in To who is named there moves to that line, keeping their
+  directory entry.
+- `tests/send_live_check.py`: sends two emails to the account's own address and refuses to
+  run if that account's Drafts folder is not empty.
+
+### Changed
+- The server's instructions, README, SETUP and CLAUDE.md no longer say that nothing can be
+  sent: the draft tools never send, and sending is one opt-in tool.
+
 ## 0.12.0 - 2026-11-17
 
 ### Added

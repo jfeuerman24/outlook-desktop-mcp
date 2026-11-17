@@ -11,9 +11,10 @@ this computer and say **"let's get started"**. Claude does the rest.
 
 - It lets Claude use the Outlook that is already open on this PC: read mail, calendars and
   tasks, pull a whole email thread together, find things, and write drafts.
-- **Nothing is ever sent.** Email drafts wait in the Drafts folder and unsent meetings open in
-  an Outlook window, for the person to read and press Send. There is no tool that sends,
-  accepts or declines an invitation, or cancels a meeting.
+- **Nothing is sent unless the person switches sending on.** Email drafts wait in the Drafts
+  folder and unsent meetings open in an Outlook window, for the person to read and press Send.
+  Sending from Claude is off by default (see "Sending email" below). There is no tool that
+  accepts or declines an invitation, sends a meeting invitation, or cancels a meeting.
 - Nothing leaves the PC except what Claude reads into the conversation, exactly as if the
   person had pasted the email in.
 - No passwords, no Microsoft account setup, no IT approval. It talks to the Outlook program the
@@ -139,6 +140,8 @@ Give five or six examples tuned to the accounts you just saw, for instance:
 - "Swap the NDA on that draft for the signed one." `add_attachment` with `replace` when the
   filename is the same, otherwise `remove_attachment` and `add_attachment`; a signature logo
   is never removed.
+- "Reply to all of these and copy Chris." `draft_reply` takes `cc` and `bcc`, added to the
+  recipients Outlook's reply already has.
 - "Open that email in Outlook." `open_in_outlook` shows it in Outlook's own window.
 - "Set up a 30-minute meeting with alex@example.com tomorrow at 2pm." The invitation opens in an
   Outlook window, unsent, for them to review and send. If they want a Teams link, they click
@@ -149,8 +152,32 @@ Give five or six examples tuned to the accounts you just saw, for instance:
 - "Put those in my Work category." Categories are per account; check `list_categories` for
   the account the items live in.
 
-Repeat once that nothing is sent without them pressing Send in Outlook. Point to README.md for
-the full list of tools.
+Repeat once that nothing is sent without them pressing Send in Outlook, unless they ask for
+sending to be switched on. Point to README.md for the full list of tools.
+
+## Sending email
+
+Off by default. `send_drafts` is the only tool that sends, and it refuses until the
+`allow_send` setting is on. Turn it on (`set_setting("allow_send", "true")`) only when the
+person asks for Claude to send email, say that it is now on, and that "turn sending off" turns
+it off again.
+
+`send_drafts` sends **every** unsent email in one account's Drafts folder (the oldest `limit`
+of them if given), including drafts the person wrote themselves. So it always takes two steps:
+
+1. Call it without `confirm_token`. Nothing is sent; it lists what would go.
+2. Show the whole list in the chat, To and subject of each, plus how long it will take, and ask
+   as its own question whether to send. Point out any draft that is not part of what the person
+   asked to send. A yes to a draft's wording is not a yes to sending it.
+3. After a yes, call it again with the `confirm_token`. Exactly the listed drafts go.
+
+The emails go out one at a time in the background with a random 20 to 45 second pause between
+them (`send_delay_min_s`, `send_delay_max_s`), so 40 take about 20 minutes and the call returns
+at once. `send_status` reports progress; `cancel_send` stops the ones not gone yet, and is
+called the moment the person says stop. A sent email cannot be recalled. Closing Claude or
+Outlook stops the batch; what was not sent is still in Drafts. If the batch reports "stopped",
+Outlook did not answer (often its own permission prompt on the PC): have the person check Sent
+Items before starting again. Meeting invitations are never sent from here.
 
 ## When the person says "update it" (or "get the latest version")
 
@@ -189,7 +216,9 @@ update never changes them.
   rights without asking first and explaining what it does.
 - Edit Claude's settings file only through `scripts\configure_claude_desktop.py`, which keeps a
   backup. Never hand-edit it.
-- Do not tell the person this tool can send email. It cannot.
+- Send only through `send_drafts`, only when the person asks for email to be sent, and only
+  after they have seen the list it returns and said yes to sending. Never switch `allow_send`
+  on unasked, and do not offer to send as the next step after writing a draft.
 - Drafts are written in the chat first. When asked for an email, reply or meeting, show the
   whole thing in the conversation, revise it there, and then ask explicitly whether to put it
   in Outlook. Call `draft_email`, `draft_reply`, `draft_forward`, `draft_forward_event` or

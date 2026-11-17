@@ -5,17 +5,23 @@ Exposes Microsoft Outlook Desktop (Classic) as an MCP server over stdio.
 Uses COM automation — no Microsoft Graph, no Entra app registration.
 Just run this on Windows with Outlook open and you have an email MCP server.
 
-Nothing here ever sends. ``draft_email``, ``draft_reply`` and ``draft_meeting`` save to
+The draft tools never send. ``draft_email``, ``draft_reply`` and ``draft_meeting`` save to
 the Drafts folder (or the calendar, unsent) and optionally open the item in Outlook so the
 user can check it and press Send themselves. Responding to invitations and cancelling
 meetings you organised are not offered, because both would send a message.
 
+One tool sends: ``send_drafts``, which is refused unless the ``allow_send`` setting is on
+and takes a listing call and a confirming call (see the SENDING section).
+
 Entry point: python -m outlook_desktop_mcp
 """
 import sys
+import asyncio
 import json
 import logging
+import random
 import re
+import secrets
 
 from mcp.server.fastmcp import FastMCP
 
@@ -128,14 +134,25 @@ _INSTRUCTIONS = (
     "This MCP server gives access to Microsoft Outlook Desktop on Windows via "
     "COM automation. It can read, search and organise mail, calendars and "
     "tasks, and it can WRITE DRAFTS.\n\n"
-    "NOTHING THIS SERVER DOES SENDS A MESSAGE. draft_email, draft_reply, draft_forward, "
+    "THE DRAFT TOOLS NEVER SEND. draft_email, draft_reply, draft_forward, "
     "draft_forward_event and draft_meeting save the item (to Drafts, or to the calendar "
     "with invitations unsent). By default an unsent meeting opens in an Outlook window and an email draft "
     "stays in Drafts without one (the open_in_outlook setting: none, meetings or all); "
     "the open_in_outlook tool opens any saved item when the user asks for that. The user "
-    "reads it and presses Send themselves. There is no tool to send, to respond to an "
-    "invitation, or to cancel a meeting the user organised, because each of those would "
+    "reads it and presses Send themselves. There is no tool to respond to an "
+    "invitation or to cancel a meeting the user organised, because each of those would "
     "send. Tell the user where the draft is and that they need to send it.\n\n"
+    "SENDING IS ONE TOOL, OFF BY DEFAULT. send_drafts sends the emails in an account's "
+    "Drafts folder, all of them, one at a time with a random pause between (20 to 45 "
+    "seconds), in the background. It works only when the allow_send setting is on; turn "
+    "that on only when the user asks for sending, never on your own. Use send_drafts only "
+    "when the user asks for email to be sent. It takes two calls: the first sends nothing "
+    "and lists what would go; show the user that whole list (To and subject of each) and "
+    "ask, as its own question, whether to send; only after a yes, call it again with the "
+    "confirm_token. Agreeing to a draft is not agreeing to send it. Drafts the user wrote "
+    "themselves are in that folder too, so the list matters. send_status reports progress "
+    "and cancel_send stops what has not gone; a sent email cannot be recalled. Meeting "
+    "invitations are never sent by this server.\n\n"
     "WHEN TO USE THIS SERVER. This is the user's primary mailbox, calendar and task list. "
     "When the user asks about email, calendar, meetings, availability, tasks or a contact "
     "without naming a service, use these tools, not Gmail, Google Calendar or any other "
@@ -176,7 +193,8 @@ _INSTRUCTIONS = (
     "get_conversation, reply_context, contact_history, draft_email, draft_reply (text above "
     "the thread, or inline_replies under each point), draft_forward (inline_notes likewise), "
     "update_draft, open_in_outlook, mark read/unread, set_flag (follow-up flags), move, "
-    "attachments\n"
+    "attachments, send_drafts (off unless allow_send is on) with send_status and "
+    "cancel_send\n"
     "- Calendar: list_calendars, list events, get_event (attendee responses, recurrence), "
     "create appointments (recurring too), draft_meeting (invitations unsent; recurring too), "
     "draft_forward_event (an invitation forwarded, unsent), move_event (to another calendar "
@@ -639,9 +657,10 @@ def _attachment_extras(added: list[dict], failed: list[dict]) -> dict:
 _RECIPIENT_TYPE_IDS = {name: number for number, name in RECIPIENT_TYPES.items()}
 
 
-def _set_recipients(item, to: str = "", cc: str = "", bcc: str = "") -> None:
+def _set_recipients(item, to: str = "", cc: str = "", bcc: str = "", replace: bool = True) -> None:
     """Replace the To/CC/BCC lists that are given (an empty one is left alone) on a draft
-    that may already have recipients.
+    that may already have recipients. With ``replace`` false the entries are added to the
+    lists instead (a reply keeps the recipients Outlook gave it).
 
     Assigning ``item.CC = "someone@org"`` throws away the recipient Outlook had resolved
     and types the address in again, which for a colleague in the user's own Exchange
@@ -652,7 +671,7 @@ def _set_recipients(item, to: str = "", cc: str = "", bcc: str = "") -> None:
     if not wanted:
         return
     recipients = item.Recipients
-    retype, remove, add = plan_recipients(format_recipients(item), wanted)
+    retype, remove, add = plan_recipients(format_recipients(item), wanted, replace)
     for pos, field in retype.items():
         recipients.Item(pos + 1).Type = _RECIPIENT_TYPE_IDS[field]
     for pos in remove:
@@ -1728,6 +1747,8 @@ async def draft_reply(
     account: str = "",
     attachments: str = "",
     inline_replies: str = "",
+    cc: str = "",
+    bcc: str = "",
 ) -> str:
     """Write a reply to an email as a draft. It is NOT sent.
 
@@ -1774,12 +1795,16 @@ async def draft_reply(
             ("Confirm ok.") resolves in turn. If an anchor is not found nothing
             is saved and the result lists it. Revise with update_draft, which
             replaces all of them.
+        cc, bcc: Optional. People to add on CC or BCC (semicolons), on top of
+            the recipients Outlook's reply already has. Someone the reply put
+            in To who is named here moves to that line.
 
     Returns:
-        JSON with status "draft_saved", sent=false, entry_id of the draft and
-        the folder it is in. Tell the user the draft is waiting for them.
+        JSON with status "draft_saved", sent=false, entry_id of the draft, the
+        folder it is in, and to, cc and recipients as Outlook stored them.
+        Tell the user the draft is waiting for them.
     """
-    def _reply(outlook, namespace, entry_id, body, reply_all, account, attachments, inline_replies):
+    def _reply(outlook, namespace, entry_id, body, reply_all, account, attachments, inline_replies, cc, bcc):
         try:
             answers = _parse_inline_replies(inline_replies)
         except ValueError as e:
@@ -1795,6 +1820,7 @@ async def draft_reply(
             return err
         wanted = _resolve_attachment_paths(attachments)
         reply_item = item.ReplyAll() if reply_all else item.Reply()
+        _set_recipients(reply_item, cc=cc, bcc=bcc, replace=False)
         files, failed, tmpdir = _attach_files(reply_item, wanted)
         try:
             if answers:
@@ -1804,15 +1830,14 @@ async def draft_reply(
             _write_draft_text(reply_item, body)
             return _save_draft(
                 reply_item, "reply_all" if reply_all else "reply",
-                in_reply_to=str(item.Subject or ""), to=str(_safe_get(lambda: reply_item.To) or ""),
-                cc=str(_safe_get(lambda: reply_item.CC) or ""), inline_answers=len(answers),
+                in_reply_to=str(item.Subject or ""), inline_answers=len(answers),
                 **_attachment_extras(files, failed),
             )
         finally:
             _rm_tmpdir(tmpdir)
 
     try:
-        return await bridge.call(_reply, entry_id, body, reply_all, account, attachments, inline_replies)
+        return await bridge.call(_reply, entry_id, body, reply_all, account, attachments, inline_replies, cc, bcc)
     except Exception as e:
         return f"Error writing reply draft: {format_com_error(e)}"
 
@@ -3825,7 +3850,8 @@ async def get_settings() -> str:
 
     Settings: default_account, hide_accounts, open_in_outlook, font_family,
     font_size_pt, font_color, plain_text, include_shared_in_all, call_timeout_s,
-    legacy_mode. Each value comes from an environment
+    allow_send, send_delay_min_s, send_delay_max_s, legacy_mode. Each value comes
+    from an environment
     variable (set in Claude's config), the settings file (written by
     set_setting), or the built-in default; "source" says which. Change one with
     set_setting.
@@ -3876,6 +3902,11 @@ async def set_setting(key: str, value: str = "", clear: bool = False) -> str:
             return partial results just before it.
         legacy_mode: "true" to run the pre-0.6 (slow) search paths; for
             troubleshooting only.
+        allow_send: "true" lets send_drafts send email; default false. Change
+            it only when the user asks for sending to be turned on or off, and
+            tell them what it now is.
+        send_delay_min_s, send_delay_max_s: the shortest and longest pause
+            between two emails of a send_drafts batch (default 20 and 45).
 
     Args:
         key: One of the keys above.
@@ -4574,6 +4605,294 @@ async def remove_attachment(
         return await bridge.call(_remove, entry_id, attachment_index, filename, all_files, account)
     except Exception as e:
         return f"Error removing attachment: {format_com_error(e)}"
+
+
+# =====================================================================
+# SENDING: send_drafts, send_status, cancel_send
+# =====================================================================
+#
+# The only code in this server that sends. It is off until the allow_send setting is on,
+# it sends what is in one account's Drafts folder and nothing else, and it takes two calls:
+# the first lists what would go and returns a token, the second (with the token) sends
+# exactly that list. The emails go out one at a time from a background task, with a random
+# pause between them, so a batch outlives the tool call that started it.
+
+_PREVIEW_TTL_S = 30 * 60
+_SEND: dict = {"preview": None, "batch": None, "task": None}
+
+_SEND_OFF = ("Sending is switched off, which is the default: this server only writes drafts. If the user asks "
+             "for email to be sent from here, turn it on with set_setting(\"allow_send\", \"true\") and say that "
+             "you did; do not turn it on unasked.")
+
+
+def _drafts_to_send(outlook, namespace, account: str, limit: int) -> dict:
+    """The unsent emails in the account's Drafts folder, oldest change first, split into those
+    that can be sent and those that cannot (no recipient)."""
+    store = _require_store(namespace, account)
+    folder = store.GetDefaultFolder(OL_FOLDER_DRAFTS)
+    rows, skipped = [], []
+    for item in _iter_items(folder.Items, 5000):
+        if int(_safe_get(lambda: item.Class, 0) or 0) != _OL_CLASS_MAIL or bool(_safe_get(lambda: item.Sent, False)):
+            continue
+        row = {
+            "entry_id": str(item.EntryID),
+            "subject": str(_safe_get(lambda: item.Subject) or ""),
+            "to": str(_safe_get(lambda: item.To) or ""),
+            "cc": str(_safe_get(lambda: item.CC) or ""),
+            "bcc": str(_safe_get(lambda: item.BCC) or ""),
+            "attachments": sum(1 for a in _attachment_rows(item) if not a["inline"]),
+            "modified": iso(_safe_get(lambda: item.LastModificationTime)) or "",
+        }
+        if int(_safe_get(lambda: item.Recipients.Count, 0) or 0) == 0:
+            skipped.append({**row, "reason": "no recipient"})
+        else:
+            rows.append(row)
+    rows.sort(key=lambda r: r["modified"])
+    held_back = 0
+    if limit and limit > 0 and len(rows) > limit:
+        held_back = len(rows) - limit
+        rows = rows[:limit]
+    return {"account": str(store.DisplayName), "store_id": str(store.StoreID), "rows": rows, "skipped": skipped,
+            "held_back": held_back}
+
+
+def _send_one(outlook, namespace, entry_id: str, store_id: str) -> dict:
+    """Send one draft. It must still be an unsent email in the store's Drafts folder with
+    recipients Outlook can resolve; otherwise it is left alone and the reason returned."""
+    try:
+        item = namespace.GetItemFromID(entry_id, store_id)
+    except Exception:
+        return {"sent": False, "reason": "the draft is no longer there (deleted, moved or already sent)"}
+    if int(_safe_get(lambda: item.Class, 0) or 0) != _OL_CLASS_MAIL or bool(_safe_get(lambda: item.Sent, False)):
+        return {"sent": False, "reason": "it is not an unsent email"}
+    drafts = namespace.GetStoreFromID(store_id).GetDefaultFolder(OL_FOLDER_DRAFTS)
+    if not _safe_get(lambda: namespace.CompareEntryIDs(str(item.Parent.EntryID), str(drafts.EntryID)), False):
+        return {"sent": False, "reason": "it is no longer in the Drafts folder"}
+    if int(_safe_get(lambda: item.Recipients.Count, 0) or 0) == 0:
+        return {"sent": False, "reason": "no recipient"}
+    if not _safe_get(lambda: item.Recipients.ResolveAll(), False):
+        return {"sent": False, "reason": "Outlook could not resolve a recipient; fix the address in the draft"}
+    try:
+        item.Send()
+        return {"sent": True}
+    except Exception as e:
+        if "inline response" not in format_com_error(e).lower():
+            return {"sent": False, "reason": format_com_error(e)}
+    # The draft is selected in Outlook's reading pane, which Outlook will not send from.
+    # A copy is an ordinary draft: send that, then remove the original so it cannot go twice.
+    try:
+        item.Copy().Send()
+    except Exception as e:
+        return {"sent": False, "reason": format_com_error(e)}
+    try:
+        item.Delete()
+        return {"sent": True, "note": "sent as a copy, because the draft was selected in Outlook"}
+    except Exception:
+        return {"sent": True, "warning": "Sent as a copy, because the draft was selected in Outlook, but the "
+                                         "original could not be removed from Drafts. Delete it there so it is "
+                                         "not sent a second time."}
+
+
+def _batch_status(batch: dict | None) -> dict:
+    if batch is None:
+        return {"state": "idle", "note": "No send batch has been started since the server last started."}
+    out = {
+        "state": batch["state"],
+        "account": batch["account"],
+        "total": batch["total"],
+        "sent": len(batch["sent"]),
+        "failed": len(batch["failed"]),
+        "remaining": len(batch["queue"]),
+        "started": batch["started"],
+    }
+    if batch["state"] == "sending" and batch.get("next_at"):
+        out["next_send_in_s"] = max(0, round(batch["next_at"] - time.monotonic()))
+    if batch.get("finished"):
+        out["finished"] = batch["finished"]
+    if batch.get("problem"):
+        out["problem"] = batch["problem"]
+    if batch["failed"]:
+        out["failed_drafts"] = batch["failed"]
+    if batch["queue"]:
+        out["not_sent_yet"] = [{"subject": r["subject"], "to": r["to"]} for r in batch["queue"][:50]]
+    out["sent_drafts"] = batch["sent"][-50:]
+    return out
+
+
+async def _run_batch(batch: dict) -> None:
+    """Send the batch's queue one email at a time with a random pause between them."""
+    try:
+        while batch["queue"] and not batch["cancel"]:
+            row = batch["queue"][0]
+            try:
+                result = await bridge.call(_send_one, row["entry_id"], batch["store_id"])
+            except Exception as e:
+                # Most likely Outlook is showing its own "a program is trying to send" prompt.
+                # Whether this email went is unknown, so stop rather than risk the rest.
+                batch["queue"].pop(0)
+                batch["failed"].append({"subject": row["subject"], "to": row["to"],
+                                        "reason": f"outcome unknown: {format_com_error(e)}"})
+                batch["state"] = "stopped"
+                batch["problem"] = ("Outlook did not answer while sending. It may be showing a permission prompt "
+                                    "on the PC, or be closed. Check Sent Items for the last email before starting "
+                                    "again; the rest are still in Drafts.")
+                return
+            batch["queue"].pop(0)
+            entry = {"subject": row["subject"], "to": row["to"], **{k: v for k, v in result.items() if k != "sent"}}
+            if result.get("sent"):
+                entry["at"] = datetime.now().isoformat(timespec="seconds")
+                batch["sent"].append(entry)
+                logger.info("send_drafts: sent %r to %s", row["subject"], row["to"])
+            else:
+                batch["failed"].append(entry)
+                logger.warning("send_drafts: not sent %r: %s", row["subject"], result.get("reason"))
+            if batch["queue"] and not batch["cancel"]:
+                pause = random.uniform(*batch["delay"])
+                batch["next_at"] = time.monotonic() + pause
+                while time.monotonic() < batch["next_at"] and not batch["cancel"]:
+                    await asyncio.sleep(min(1.0, max(0.0, batch["next_at"] - time.monotonic())))
+        batch["state"] = "cancelled" if batch["cancel"] and batch["queue"] else "finished"
+    finally:
+        batch["next_at"] = None
+        batch["finished"] = datetime.now().isoformat(timespec="seconds")
+        if batch["state"] == "sending":  # the task was torn down
+            batch["state"] = "stopped"
+
+
+@mcp.tool()
+async def send_drafts(account: str = "", limit: int = 0, confirm_token: str = "") -> str:
+    """SEND the emails in the Drafts folder. This is the only tool that sends,
+    and it is off until the allow_send setting is on.
+
+    It sends EVERY unsent email in the account's Drafts folder (the oldest
+    `limit` of them if limit is given), including drafts the user wrote
+    themselves and drafts from earlier conversations. It takes two calls:
+
+    1. Call it without confirm_token. Nothing is sent. It returns the drafts
+       that would go and a confirm_token.
+    2. Show the user that list in the chat, To and subject of every draft (a
+       table when there are many), and ask, as its own question, whether to
+       send them. A yes to writing a draft is not a yes to sending it.
+    3. Only after the user says yes, call it again with the confirm_token. It
+       sends exactly the drafts that were listed, no others.
+
+    The emails go out one at a time in the background with a random pause
+    between them (send_delay_min_s to send_delay_max_s, 20 to 45 seconds by
+    default), so the call returns at once: 40 emails take about 20 minutes.
+    send_status reports progress and cancel_send stops what has not gone yet.
+    A sent email cannot be recalled. The batch stops if Claude or Outlook is
+    closed; what was not sent stays in Drafts.
+
+    Args:
+        account: Optional. Account display name (or substring) whose Drafts
+            folder is sent. Default: the default account.
+        limit: Optional. Send at most this many, oldest change first. 0 = all.
+        confirm_token: The token from the listing call, once the user has
+            agreed to that list.
+
+    Returns:
+        Without a token: JSON with status "preview", sent=false, the drafts
+        (subject, to, cc, bcc, attachments), drafts skipped for having no
+        recipient, estimated_minutes and confirm_token. With a token: status
+        "sending_started" and the same fields as send_status.
+    """
+    if not settings.get("allow_send"):
+        return json.dumps({"error": _SEND_OFF, "sent": False})
+    running = _SEND["batch"]
+    if running is not None and running["state"] == "sending":
+        return json.dumps({"error": "A send batch is already running. Wait for it to finish (send_status) or stop "
+                                    "it (cancel_send).", **_batch_status(running)}, indent=2, default=str)
+    low, high = settings.send_delay_range()
+
+    if not (confirm_token or "").strip():
+        try:
+            found = await bridge.call(_drafts_to_send, account, limit)
+        except Exception as e:
+            return f"Error listing drafts: {format_com_error(e)}"
+        rows = found["rows"]
+        if not rows:
+            _SEND["preview"] = None
+            return json.dumps({"status": "nothing_to_send", "sent": False, "account": found["account"],
+                               "skipped": found["skipped"]}, indent=2, default=str)
+        token = secrets.token_hex(4)
+        _SEND["preview"] = {"token": token, "at": time.monotonic(), **found}
+        out = {
+            "status": "preview",
+            "sent": False,
+            "account": found["account"],
+            "count": len(rows),
+            "drafts": [{k: v for k, v in r.items() if k != "entry_id" and v not in ("", 0)} for r in rows],
+            "estimated_minutes": round((len(rows) - 1) * (low + high) / 2 / 60, 1),
+            "confirm_token": token,
+            "note": ("Nothing has been sent. Show the user these drafts and ask whether to send them; only after "
+                     "a yes, call send_drafts again with confirm_token. Exactly these drafts will be sent."),
+        }
+        if found["skipped"]:
+            out["skipped"] = [{"subject": r["subject"], "reason": r["reason"]} for r in found["skipped"]]
+        if found["held_back"]:
+            out["left_in_drafts_by_limit"] = found["held_back"]
+        return json.dumps(out, indent=2, default=str)
+
+    preview = _SEND["preview"]
+    if preview is None or preview["token"] != confirm_token.strip():
+        return json.dumps({"error": "That confirm_token does not match the current listing. Call send_drafts "
+                                    "without a token, show the user the list, and use the token it returns.",
+                           "sent": False})
+    if time.monotonic() - preview["at"] > _PREVIEW_TTL_S:
+        _SEND["preview"] = None
+        return json.dumps({"error": "That listing is more than 30 minutes old and the Drafts folder may have "
+                                    "changed. List the drafts again and ask the user again.", "sent": False})
+    _SEND["preview"] = None
+    batch = {
+        "state": "sending", "account": preview["account"], "store_id": preview["store_id"],
+        "queue": list(preview["rows"]), "total": len(preview["rows"]), "sent": [], "failed": [],
+        "cancel": False, "delay": (low, high), "next_at": None,
+        "started": datetime.now().isoformat(timespec="seconds"),
+    }
+    _SEND["batch"] = batch
+    _SEND["task"] = asyncio.get_running_loop().create_task(_run_batch(batch))
+    return json.dumps({
+        "status": "sending_started",
+        **_batch_status(batch),
+        "pause_between_emails_s": [low, high],
+        "note": ("The emails are going out now, one at a time. send_status shows progress; cancel_send stops "
+                 "the ones not sent yet. Closing Claude or Outlook stops the batch."),
+    }, indent=2, default=str)
+
+
+@mcp.tool()
+async def send_status() -> str:
+    """Progress of the send_drafts batch: how many emails have been sent, which
+    failed and why, how many are waiting and when the next one goes.
+
+    Returns:
+        JSON with state ("sending", "finished", "cancelled", "stopped" or
+        "idle"), total, sent, failed, remaining, next_send_in_s, the sent and
+        failed drafts (subject, to) and those not sent yet. A failed draft is
+        still in Drafts.
+    """
+    return json.dumps(_batch_status(_SEND["batch"]), indent=2, default=str)
+
+
+@mcp.tool()
+async def cancel_send() -> str:
+    """Stop the send_drafts batch. Emails not sent yet stay in Drafts; those
+    already sent cannot be recalled. Use it the moment the user says stop.
+
+    Returns:
+        JSON as send_status gives it, with the drafts that were not sent.
+    """
+    batch = _SEND["batch"]
+    _SEND["preview"] = None
+    if batch is None or batch["state"] != "sending":
+        return json.dumps({"status": "nothing_to_cancel", **_batch_status(batch)}, indent=2, default=str)
+    batch["cancel"] = True
+    for _ in range(40):  # the runner notices within a second, unless an email is mid-send
+        if batch["state"] != "sending":
+            break
+        await asyncio.sleep(0.1)
+    return json.dumps({"status": "cancel_requested" if batch["state"] == "sending" else "cancelled",
+                       **_batch_status(batch)}, indent=2, default=str)
 
 
 # =====================================================================

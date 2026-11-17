@@ -102,7 +102,7 @@ def _address_key(entry: str) -> str:
     return entry.strip().strip("'\"").strip().lower()
 
 
-def plan_recipients(existing: list[dict], wanted: dict[str, list[str]]):
+def plan_recipients(existing: list[dict], wanted: dict[str, list[str]], replace: bool = True):
     """How to turn a draft's recipients into the ``wanted`` lists while keeping the
     recipients Outlook has already resolved.
 
@@ -114,6 +114,7 @@ def plan_recipients(existing: list[dict], wanted: dict[str, list[str]]):
     the user's own Exchange organisation stays the directory entry Outlook resolved
     ("Philbin, Chris") instead of becoming a bare address typed in again. Other recipients
     of a replaced field are removed, and entries not on the draft are added as given.
+    With ``replace`` false nothing is removed: the wanted entries are added to what is there.
 
     Returns ``(retype, remove, add)``: ``retype`` maps a 0-based position in ``existing``
     to its new field, ``remove`` lists positions highest first, ``add`` is
@@ -142,7 +143,7 @@ def plan_recipients(existing: list[dict], wanted: dict[str, list[str]]):
             if existing[match].get("type") != field:
                 retype[match] = field
     remove = [pos for pos, rec in enumerate(existing)
-              if pos not in claimed and rec.get("type") in wanted]
+              if replace and pos not in claimed and rec.get("type") in wanted]
     return retype, sorted(remove, reverse=True), add
 
 

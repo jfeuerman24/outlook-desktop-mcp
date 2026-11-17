@@ -7,9 +7,11 @@
 **Lets Claude use the Outlook that is already open on your Windows PC.**
 
 Claude can look through your mail, calendars and tasks, find things, pull a whole thread
-together, and write emails, replies and meeting invitations for you. **It never sends
-anything.** Whatever it writes goes to your Drafts folder, or onto your calendar with the
-invitations unsent, for you to read and send yourself. Unsent meetings open in an Outlook
+together, and write emails, replies and meeting invitations for you. **It sends nothing unless
+you switch sending on.** Whatever it writes goes to your Drafts folder, or onto your calendar
+with the invitations unsent, for you to read and send yourself. If you ask for it, Claude can
+send the emails in your Drafts folder for you, after showing you the list (see
+[Sending](#sending)). Unsent meetings open in an Outlook
 window so you can find them; email drafts wait quietly in Drafts.
 
 There is no Microsoft account setup, nothing for an admin to approve, and no password to hand
@@ -18,10 +20,10 @@ has the access you already have, and only while Outlook is open.
 
 | Claude can | Claude cannot |
 |---|---|
-| List, search and read mail, calendars and tasks. Save attachments to a folder. Write draft emails and replies. Prepare meeting invitations. Create and change appointments and tasks. Move and mark mail, set categories, switch rules on and off. | Send anything. Accept or decline invitations. Cancel meetings you organised. |
+| List, search and read mail, calendars and tasks. Save attachments to a folder. Write draft emails and replies. Prepare meeting invitations. Create and change appointments and tasks. Move and mark mail, set categories, switch rules on and off. | Send email unless you have switched sending on. Send meeting invitations. Accept or decline invitations. Cancel meetings you organised. |
 
 > **This is a fork** of [Aanerud/outlook-desktop-mcp](https://github.com/Aanerud/outlook-desktop-mcp)
-> (AGPL-3.0, see [LICENSE](LICENSE)). It is Windows-only and never sends; the changes are listed
+> (AGPL-3.0, see [LICENSE](LICENSE)). It is Windows-only and writes drafts instead of sending (sending is opt-in); the changes are listed
 > under [What this fork changes](#what-this-fork-changes).
 
 ## Getting started
@@ -103,7 +105,7 @@ restart Claude, and delete the folder.
 
 | Change | Where |
 |---|---|
-| **Never sends.** Upstream's `send_email`, `reply_email` and `create_meeting` are replaced by `draft_email`, `draft_reply`, `draft_forward`, `draft_forward_event` and `draft_meeting`, which save the item for you to send. `respond_to_meeting` is gone and `delete_event` refuses meetings you organised, because both would send a message. | `server.py` |
+| **Drafts first; sending is opt-in.** Upstream's `send_email`, `reply_email` and `create_meeting` are replaced by `draft_email`, `draft_reply`, `draft_forward`, `draft_forward_event` and `draft_meeting`, which save the item for you to send. `respond_to_meeting` is gone and `delete_event` refuses meetings you organised, because both would send a message. `send_drafts` sends what is in Drafts, only with the `allow_send` setting on and after a listing step. | `server.py` |
 | **Windows only.** The macOS/AppleScript server was removed. | `entrypoint.py` |
 | **Claude installs and explains it.** `CLAUDE.md` is the guide Claude follows; `install.ps1` / `install.cmd` do the install and register the server with the desktop app, including the Microsoft Store build. | `CLAUDE.md`, `install.ps1`, `scripts/` |
 | **Drafts are written in the chat first.** The draft tools tell Claude to show the full draft and ask before putting it in Outlook; drafts are single-spaced in Aptos 12 pt with your signature. Email drafts are saved quietly to Drafts; unsent meetings open in an Outlook window (the `open_in_outlook` setting). | `server.py`, `utils/html.py` |
@@ -159,8 +161,10 @@ You have three options:
 | `contact_history` | One known person across every account: last received, last sent, mail where they were copied, recent messages every way, last and next meeting. The broadest search; use after a targeted one. A company name given to it comes back as `subject_matches` |
 | `list_folders` | Browse the folder hierarchy with item counts |
 | `draft_email` | Write a new email to Drafts with To/CC/BCC and optional file attachments. **Not sent.** |
-| `draft_reply` | Write a reply or reply-all above the quoted thread, or answer a list point by point with `inline_replies` (each answer in red under the paragraph it answers, inside the quoted message), save to Drafts, optional attachments. **Not sent.** |
+| `draft_reply` | Write a reply or reply-all (with extra `cc`/`bcc` if wanted) above the quoted thread, or answer a list point by point with `inline_replies` (each answer in red under the paragraph it answers, inside the quoted message), save to Drafts, optional attachments. **Not sent.** |
 | `draft_forward` | Forward an email with Outlook's own Forward() (FW: subject, header block, quoted message, attachments), your note above it, saved to Drafts. Can forward the newest message of the thread and pull in attachments from earlier messages; `inline_notes` writes your comments in red under the paragraphs they refer to. **Not sent.** |
+| `send_drafts` | **Sends** the emails in an account's Drafts folder, one at a time with a random 20-45 s pause, in the background. Off unless `allow_send` is on; the first call only lists, the second (with its token) sends that list |
+| `send_status`, `cancel_send` | Progress of the running send batch; stop the emails that have not gone yet |
 | `update_draft` | Change an existing draft's note, inline answers, subject or recipients instead of making a new one. **Not sent.** |
 | `mark_as_read` | Mark a specific email as read |
 | `mark_as_unread` | Mark a specific email as unread |
@@ -319,6 +323,26 @@ Claude's config, which then overrides the file.
 | `include_shared_in_all` | `OUTLOOK_MCP_INCLUDE_SHARED_IN_ALL` | off | Include shared, non-cached mailboxes in `account="all"` searches (slow) |
 | `call_timeout_s` | `OUTLOOK_MCP_CALL_TIMEOUT_S` | 60 | Seconds a tool call may take; long searches return partial results just before it |
 | `legacy_mode` | `OUTLOOK_MCP_LEGACY_MODE` | off | Run the pre-0.6 search paths (slow); for troubleshooting |
+| `allow_send` | `OUTLOOK_MCP_ALLOW_SEND` | off | Let `send_drafts` send email. Off = drafts only |
+| `send_delay_min_s`, `send_delay_max_s` | `OUTLOOK_MCP_SEND_DELAY_MIN_S`, `..._MAX_S` | 20, 45 | Shortest and longest pause between two emails of a send batch; each pause is random between them |
+
+### Sending
+
+Sending is off until you ask for it ("turn on sending"), which sets `allow_send`. After that,
+"send my drafts" works like this:
+
+1. Claude calls `send_drafts`, which sends nothing and lists **every** unsent email in that
+   account's Drafts folder, including ones you wrote yourself. `limit` takes the oldest N.
+2. Claude shows you the list and asks. Nothing goes without your yes.
+3. On yes, exactly the listed drafts are sent, one at a time, with a random 20 to 45 second
+   pause between them. This runs in the background: 40 emails take about 20 minutes.
+
+"How is the send going?" is `send_status`; "stop" is `cancel_send`, which leaves the rest in
+Drafts. A sent email cannot be recalled. Closing Claude or Outlook stops the batch. A draft
+without a recipient, or one Outlook cannot resolve, is skipped and reported. If Outlook shows
+its own "a program is trying to send" prompt, the batch stops until you have dealt with it;
+check Sent Items before starting again. Meeting invitations are never sent from here.
+`tests/send_live_check.py` exercises all of this by sending two emails to your own address.
 
 ### Reading attachments
 
@@ -433,7 +457,7 @@ Once registered, just talk to Claude naturally:
 | OAuth token management | You handle refresh tokens | Not needed |
 | Tenant configuration | Required | Not needed |
 | Works offline / cached | No | Yes (reads from local cache) |
-| Can send on your behalf | Yes | Never — drafts only |
+| Can send on your behalf | Yes | Drafts only, unless you switch sending on |
 | Setup time | 30-60 minutes | 2 minutes |
 | Auth requirement | **Your own OAuth flow** | **Outlook is open** |
 

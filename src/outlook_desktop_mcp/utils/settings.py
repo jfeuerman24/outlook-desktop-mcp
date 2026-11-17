@@ -79,6 +79,20 @@ SETTINGS: dict[str, dict] = {
         "help": "Seconds a tool call may take. Long searches stop a few seconds before this and "
                 "return what they found so far, marked partial.",
     },
+    "allow_send": {
+        "env": "OUTLOOK_MCP_ALLOW_SEND", "type": "bool", "default": False,
+        "help": "Whether send_drafts may send email. Off by default: the server only writes drafts "
+                "until the user asks for this to be turned on.",
+    },
+    "send_delay_min_s": {
+        "env": "OUTLOOK_MCP_SEND_DELAY_MIN_S", "type": "str", "default": "20",
+        "help": "Shortest pause, in seconds, between two emails of a send_drafts batch.",
+    },
+    "send_delay_max_s": {
+        "env": "OUTLOOK_MCP_SEND_DELAY_MAX_S", "type": "str", "default": "45",
+        "help": "Longest pause, in seconds, between two emails of a send_drafts batch. Each pause is "
+                "picked at random between the two.",
+    },
     "legacy_mode": {
         "env": "OUTLOOK_MCP_LEGACY_MODE", "type": "bool", "default": False,
         "help": "Use the pre-0.6 search code paths (Python walks every message instead of asking "
@@ -235,3 +249,17 @@ def should_open(kind: str) -> bool:
     if mode == "meetings":
         return kind == "meeting"
     return False
+
+
+def send_delay_range() -> tuple[float, float]:
+    """``(shortest, longest)`` pause in seconds between emails of a send batch. Unreadable or
+    negative values fall back to the defaults, and a reversed pair is swapped."""
+    def number(key: str) -> float:
+        try:
+            value = float(get(key))
+        except (TypeError, ValueError):
+            value = -1.0
+        return value if value >= 0 else float(SETTINGS[key]["default"])
+
+    low, high = number("send_delay_min_s"), number("send_delay_max_s")
+    return (low, high) if low <= high else (high, low)
