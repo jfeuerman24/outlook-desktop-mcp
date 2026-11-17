@@ -88,6 +88,64 @@ def format_recipients(item) -> list[dict]:
     return out
 
 
+def split_addresses(text: str) -> list[str]:
+    """The entries of a semicolon-separated recipient list, blanks dropped."""
+    return [p.strip() for p in (text or "").split(";") if p.strip()]
+
+
+def _address_key(entry: str) -> str:
+    """What identifies a recipient entry: the address inside ``Name <address>``, else the
+    entry itself, lower-cased and without surrounding quotes."""
+    entry = (entry or "").strip()
+    if entry.endswith(">") and "<" in entry:
+        entry = entry[entry.rindex("<") + 1:-1]
+    return entry.strip().strip("'\"").strip().lower()
+
+
+def plan_recipients(existing: list[dict], wanted: dict[str, list[str]]):
+    """How to turn a draft's recipients into the ``wanted`` lists while keeping the
+    recipients Outlook has already resolved.
+
+    ``existing`` is ``format_recipients`` output, in collection order. ``wanted`` maps
+    "to"/"cc"/"bcc" to the new entries for that field; a field that is absent is left alone.
+
+    A wanted entry that matches a recipient already on the draft (by SMTP address, or by
+    display name) reuses that recipient, moved to the wanted field if need be: someone in
+    the user's own Exchange organisation stays the directory entry Outlook resolved
+    ("Philbin, Chris") instead of becoming a bare address typed in again. Other recipients
+    of a replaced field are removed, and entries not on the draft are added as given.
+
+    Returns ``(retype, remove, add)``: ``retype`` maps a 0-based position in ``existing``
+    to its new field, ``remove`` lists positions highest first, ``add`` is
+    ``[(entry, field)]`` in the order given.
+    """
+    claimed: set[int] = set()
+    retype: dict[int, str] = {}
+    add: list[tuple[str, str]] = []
+    for field in ("to", "cc", "bcc"):
+        for entry in wanted.get(field) or []:
+            key = _address_key(entry)
+            if not key:
+                continue
+            match = None
+            for attr in ("address", "name"):
+                for pos, rec in enumerate(existing):
+                    if pos not in claimed and _address_key(rec.get(attr) or "") == key:
+                        match = pos
+                        break
+                if match is not None:
+                    break
+            if match is None:
+                add.append((entry, field))
+                continue
+            claimed.add(match)
+            if existing[match].get("type") != field:
+                retype[match] = field
+    remove = [pos for pos, rec in enumerate(existing)
+              if pos not in claimed and rec.get("type") in wanted]
+    return retype, sorted(remove, reverse=True), add
+
+
 def classify_direction(sender: str, sender_name: str, needle: str, own_addresses) -> str:
     """Which way a message involving ``needle`` went, from its sender alone.
 

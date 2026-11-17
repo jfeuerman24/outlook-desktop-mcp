@@ -109,7 +109,7 @@ restart Claude, and delete the folder.
 | **Drafts are written in the chat first.** The draft tools tell Claude to show the full draft and ask before putting it in Outlook; drafts are single-spaced in Aptos 12 pt with your signature. Email drafts are saved quietly to Drafts; unsent meetings open in an Outlook window (the `open_in_outlook` setting). | `server.py`, `utils/html.py` |
 | **Thread context before a reply.** `reply_context` returns the recipients Outlook's own Reply would address, who is on the thread and a digest of it, so the chat preview starts with context. Every message carries `thread_depth`. `open_in_outlook` opens any item in Outlook on request. | `server.py`, `tools/conversation.py` |
 | **Settings by conversation.** `set_setting` / `get_settings` for the default account, hidden accounts, draft window and font, stored outside the repo. | `utils/settings.py` |
-| **Attachments read in place, files attached from disk.** `read_attachment` (PDF, Word, Excel, PowerPoint, CSV, text, .msg), `add_attachment`, and an `attachments` argument on every draft tool. | `utils/extract.py`, `server.py` |
+| **Attachments read in place, files attached from disk.** `read_attachment` (PDF, Word, Excel, PowerPoint, CSV, text, .msg), `add_attachment`, `remove_attachment`, and an `attachments` argument on every draft tool. | `utils/extract.py`, `server.py` |
 | **Fast searches.** Outlook does the filtering (subject, sender, recipient, date) instead of Python walking messages, so a sender search of an 11,000-message inbox takes a second and sees every message, and "my history with company X" is one `search_emails` call across the Inbox tree, Sent Items and Archive. `contact_history` sees mail where the person was only copied. Shared mailboxes that are not cached locally are skipped by `account="all"`. Long searches return partial results before the time limit instead of an error; every result says how long it took. `legacy_mode` runs the old paths. | `utils/dasl.py`, `utils/deadline.py`, `com_bridge.py`, `server.py` |
 | **One-call lookups.** `contact_history` (one person across every account and calendar), `account="all"` on `list_emails`/`search_emails`, `update_draft`, `health_check`. | `server.py` |
 | **Every calendar, not just the default.** `list_calendars`; `list_events` and `search_events` take `calendar` (`""`, `"all"`, or a name/path); `move_event` moves an item between calendars or accounts. | `tools/calendars.py`, `server.py` |
@@ -197,10 +197,11 @@ You have three options:
 | Tool | Description |
 |------|-------------|
 | `list_accounts` | List the mailboxes in the Outlook profile (hidden ones left out unless asked); flags shared mailboxes that all-account searches skip |
-| `list_attachments` | List all attachments on an email or calendar event |
+| `list_attachments` | List all attachments on an email or calendar event; pictures in the body are marked `inline` |
 | `save_attachment` | Save an attachment to a local directory (writes to disk, never to the mailbox) |
 | `read_attachment` | Read the text of a PDF, Word, Excel, PowerPoint, CSV, text or .msg attachment without saving it |
-| `add_attachment` | Attach files from this PC to an existing draft (a file open in Excel or Word is attached as a copy) |
+| `add_attachment` | Attach files from this PC to an existing draft (a file open in Excel or Word is attached as a copy); `replace=true` swaps out the copy already there under the same name |
+| `remove_attachment` | Take a file off a draft by index, by filename or all at once; signature logos and other pictures in the body are left alone |
 
 ### Categories, Rules, Out of Office
 

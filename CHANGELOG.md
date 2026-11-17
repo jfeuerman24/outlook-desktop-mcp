@@ -3,6 +3,37 @@
 All notable changes to this fork. The version is in `pyproject.toml` and
 `outlook_desktop_mcp.__version__`; `outlook-desktop-mcp.exe --version` and `health_check` report it.
 
+## 0.12.0 - 2026-11-17
+
+### Added
+- **`remove_attachment`** takes a file off a draft by `attachment_index`, by `filename`
+  (every copy under that name) or with `all_files`. A stale NDA could only be joined by
+  the new one; both then had to be deleted by hand in Outlook. Pictures in the body (a
+  signature logo, a pasted image) are attachments too and are never removed: asking for one
+  by index is refused, and `all_files` leaves them. Drafts only; a sent or received message
+  is refused.
+- **`add_attachment` with `replace=true`** removes the copy already on the draft under the
+  same filename once the new one is attached. A draft keeps its own copy of a file from the
+  moment it was attached, so this is how a file regenerated on disk gets into the draft.
+- `list_attachments` marks each attachment `inline` (true for a picture in the body).
+
+### Changed
+- **`update_draft` moves a recipient instead of typing them in again.** Given
+  `cc="cphilbin@…"` for someone already in To, it used to clear the list and write the
+  address back as text, discarding the directory entry Outlook had resolved for a colleague
+  in the same Exchange organisation. Now a recipient already on the draft (matched by email
+  address or name) is kept and only moved between To, CC and BCC, so "Philbin, Chris" stays
+  "Philbin, Chris"; other recipients of a replaced list are removed and new ones added.
+  Moved recipients keep their place in the draft, so a new address lands after them.
+- **Every draft tool reports the recipients Outlook stored**, not the ones it was asked
+  for: `to`, `cc`, `bcc`, and `recipients` with name, SMTP address and field for each. A
+  recipient that shows as an Exchange directory path (`/o=ExchangeLabs/…`) raises
+  `recipient_warning`. The report behind this change had a CC line reading
+  `Philbin, Chris </o=ExchangeLabs/…>` after `update_draft`; that display could not be
+  reproduced (addresses written as text came back as plain addresses every time, in the
+  draft and in its window), so the fix removes the retyping it followed and makes a repeat
+  visible in the result.
+
 ## 0.11.6 - 2026-11-13
 
 ### Fixed

@@ -35,7 +35,10 @@ from outlook_desktop_mcp.tools import recurrence as recurrence_mod
 from outlook_desktop_mcp.tools.calendars import describe_calendars, is_people_calendar, resolve_calendars
 from outlook_desktop_mcp.tools.conversation import conversation_items, folder_path
 from outlook_desktop_mcp.utils import dasl, deadline, settings
-from outlook_desktop_mcp.utils.addresses import classify_direction, format_recipients, get_smtp, sender_matches
+from outlook_desktop_mcp.utils.addresses import (
+    RECIPIENT_TYPES, classify_direction, format_recipients, get_smtp, plan_recipients, sender_matches,
+    split_addresses,
+)
 from outlook_desktop_mcp.utils.dates import iso, to_local
 from outlook_desktop_mcp.utils.extract import extract
 from outlook_desktop_mcp.utils.text import DEFAULT_BODY_CHARS
@@ -633,6 +636,50 @@ def _attachment_extras(added: list[dict], failed: list[dict]) -> dict:
     return extra
 
 
+_RECIPIENT_TYPE_IDS = {name: number for number, name in RECIPIENT_TYPES.items()}
+
+
+def _set_recipients(item, to: str = "", cc: str = "", bcc: str = "") -> None:
+    """Replace the To/CC/BCC lists that are given (an empty one is left alone) on a draft
+    that may already have recipients.
+
+    Assigning ``item.CC = "someone@org"`` throws away the recipient Outlook had resolved
+    and types the address in again, which for a colleague in the user's own Exchange
+    organisation loses the directory entry. So a recipient already on the draft is kept
+    and only moved between fields; see ``plan_recipients``.
+    """
+    wanted = {field: split_addresses(text) for field, text in (("to", to), ("cc", cc), ("bcc", bcc)) if text.strip()}
+    if not wanted:
+        return
+    recipients = item.Recipients
+    retype, remove, add = plan_recipients(format_recipients(item), wanted)
+    for pos, field in retype.items():
+        recipients.Item(pos + 1).Type = _RECIPIENT_TYPE_IDS[field]
+    for pos in remove:
+        recipients.Remove(pos + 1)
+    for entry, field in add:
+        recipients.Add(entry).Type = _RECIPIENT_TYPE_IDS[field]
+    try:
+        recipients.ResolveAll()
+    except Exception as e:
+        logger.debug("ResolveAll failed: %s", e)
+
+
+def _recipient_readback(item) -> dict:
+    """To/CC/BCC as Outlook stored them on a mail draft, for the tool result: the display
+    strings, and each recipient with its SMTP address. A recipient whose name is an Exchange
+    directory path ("/o=ExchangeLabs/...") is called out, since it would show that way."""
+    out: dict = {"to": str(_safe_get(lambda: item.To) or ""), "cc": str(_safe_get(lambda: item.CC) or "")}
+    bcc = str(_safe_get(lambda: item.BCC) or "")
+    if bcc:
+        out["bcc"] = bcc
+    out["recipients"] = format_recipients(item)
+    if any("/o=" in (rec.get("name") or "").lower() for rec in out["recipients"]):
+        out["recipient_warning"] = ("A recipient shows as an Exchange directory path instead of a name or email "
+                                    "address. Set that list again with update_draft using the plain email address.")
+    return out
+
+
 def _open_in_outlook(outlook, namespace, entry_id: str) -> str | None:
     """Where Outlook is showing the item with ``entry_id``: "window" when an Inspector has it
     open, "reading_pane" when it is selected in the main window, else None.
@@ -709,6 +756,8 @@ def _save_draft(item, kind: str, where: str = "in the Drafts folder", open_where
                  + "The user checks it in Outlook and presses Send."),
         **extra,
     }
+    if int(_safe_get(lambda: item.Class, 0) or 0) == _OL_CLASS_MAIL:
+        result.update(_recipient_readback(item))  # what Outlook stored, not what was asked for
     if open_where:
         result["open_in_outlook"] = open_where
         result["note"] = ("Nothing has been sent. The draft was already open in Outlook ("
@@ -1810,6 +1859,52 @@ def _is_inline_attachment(att) -> bool:
     except Exception:
         pass
     return False
+
+
+def _attachment_rows(item) -> list[dict]:
+    """``[{"index", "filename", "size", "inline"}]`` for the item's attachments, 1-based."""
+    rows = []
+    for i in range(int(_safe_get(lambda: item.Attachments.Count, 0) or 0)):
+        att = item.Attachments.Item(i + 1)
+        rows.append({
+            "index": i + 1,
+            "filename": str(_safe_get(lambda: att.FileName) or ""),
+            "size": int(_safe_get(lambda: att.Size, 0) or 0),
+            "inline": _is_inline_attachment(att),
+        })
+    return rows
+
+
+def _pick_attachments(rows: list[dict], index: int = 0, filename: str = "", all_files: bool = False):
+    """Which of ``rows`` (from ``_attachment_rows``) a removal request names. Returns
+    ``(indices, error)``. Pictures in the body are never picked: by name or with all_files
+    they are skipped, and asking for one by index is refused."""
+    given = sum((bool(index), bool((filename or "").strip()), bool(all_files)))
+    if given != 1:
+        return [], "Give exactly one of attachment_index, filename or all_files."
+    files = [r for r in rows if not r["inline"]]
+    if all_files:
+        return ([r["index"] for r in files], None) if files else ([], "The draft has no file attachments.")
+    if index:
+        row = next((r for r in rows if r["index"] == index), None)
+        if row is None:
+            return [], f"There is no attachment {index}; the item has {len(rows)}. Use list_attachments."
+        if row["inline"]:
+            return [], (f"Attachment {index} ({row['filename']}) is a picture in the body of the message (a "
+                        "signature logo or pasted image), not a file. The user removes it in Outlook.")
+        return [index], None
+    wanted = filename.strip().strip('"').strip("'").lower()
+    picked = [r["index"] for r in files if r["filename"].lower() == wanted]
+    if not picked:
+        names = ", ".join(r["filename"] for r in files) or "none"
+        return [], f"No file attachment is named {filename.strip()!r}. File attachments on the draft: {names}."
+    return picked, None
+
+
+def _remove_attachments(item, indices: list[int]) -> None:
+    """Delete the attachments at these 1-based indices, highest first so the rest do not shift."""
+    for index in sorted(set(indices), reverse=True):
+        item.Attachments.Item(index).Delete()
 
 
 def _attachment_key(att) -> tuple[str, int]:
@@ -3396,7 +3491,9 @@ async def list_attachments(entry_id: str, account: str = "") -> str:
             if entry_id is ambiguous across stores.
 
     Returns:
-        JSON array of attachment objects with index, filename, and size.
+        JSON array of attachment objects with index, filename, size and
+        inline (true for a picture in the body, such as a signature logo,
+        rather than a file).
     """
     def _list(outlook, namespace, entry_id, account):
         if account:
@@ -3404,15 +3501,7 @@ async def list_attachments(entry_id: str, account: str = "") -> str:
             item = namespace.GetItemFromID(entry_id, store.StoreID)
         else:
             item = namespace.GetItemFromID(entry_id)
-        results = []
-        for i in range(item.Attachments.Count):
-            att = item.Attachments.Item(i + 1)
-            results.append({
-                "index": i + 1,
-                "filename": att.FileName,
-                "size": att.Size,
-            })
-        return json.dumps(results, indent=2, default=str)
+        return json.dumps(_attachment_rows(item), indent=2, default=str)
 
     try:
         return await bridge.call(_list, entry_id, account)
@@ -4270,7 +4359,8 @@ async def update_draft(
         html_body: New note as HTML instead of body.
         subject: New subject. Empty = unchanged.
         to, cc, bcc: New recipient lists (semicolons). Empty = unchanged; each
-            one given replaces that whole list.
+            one given replaces that whole list. Someone already on the draft is
+            moved, not retyped: naming a To recipient in cc moves them to CC.
         account: Optional. Account display name (or substring). Only needed
             if entry_id is ambiguous across stores.
         replace_body: If the draft has no marked note (it was written in Outlook,
@@ -4282,8 +4372,9 @@ async def update_draft(
             Empty = unchanged.
 
     Returns:
-        JSON with status "draft_saved", sent=false, entry_id, folder and the
-        list of fields changed.
+        JSON with status "draft_saved", sent=false, entry_id, folder, the list
+        of fields changed, and to, cc and recipients (name, address, type) as
+        Outlook stored them.
     """
     def _update(outlook, namespace, entry_id, body, html_body, subject, to, cc, bcc, account, replace_body,
                 inline_replies):
@@ -4312,15 +4403,8 @@ async def update_draft(
         if subject:
             item.Subject = subject
             changed.append("subject")
-        if to:
-            item.To = to
-            changed.append("to")
-        if cc:
-            item.CC = cc
-            changed.append("cc")
-        if bcc:
-            item.BCC = bcc
-            changed.append("bcc")
+        _set_recipients(item, to, cc, bcc)
+        changed += [field for field, text in (("to", to), ("cc", cc), ("bcc", bcc)) if text.strip()]
         if body or html_body:
             if plain_text_mode():
                 item.Body = signoff_gap(body or html_body)
@@ -4345,8 +4429,7 @@ async def update_draft(
         if not changed:
             return json.dumps({"error": "Nothing to change: give a body, subject or recipients."})
         return _save_draft(item, "update", open_where=where, changed=changed,
-                           subject=str(_safe_get(lambda: item.Subject) or ""),
-                           to=str(_safe_get(lambda: item.To) or ""), cc=str(_safe_get(lambda: item.CC) or ""))
+                           subject=str(_safe_get(lambda: item.Subject) or ""))
 
     try:
         return await bridge.call(_update, entry_id, body, html_body, subject, to, cc, bcc, account, replace_body,
@@ -4360,9 +4443,13 @@ async def update_draft(
 # =====================================================================
 
 @mcp.tool()
-async def add_attachment(entry_id: str, paths: str, account: str = "") -> str:
+async def add_attachment(entry_id: str, paths: str, account: str = "", replace: bool = False) -> str:
     """Attach one or more files from this PC to an existing draft (email, reply,
     forward or unsent meeting). Nothing is sent.
+
+    A draft holds its own copy of each file, taken when it was attached: after
+    a file changes on disk, attach it again with replace=true so the draft
+    carries the current version and not both.
 
     Args:
         entry_id: EntryID of the draft.
@@ -4370,15 +4457,19 @@ async def add_attachment(entry_id: str, paths: str, account: str = "") -> str:
             semicolons, e.g. "C:\\Users\\me\\Documents\\Model.xlsx".
         account: Optional. Account display name (or substring). Only needed
             if entry_id is ambiguous across stores.
+        replace: If true, a file already on the draft under the same filename
+            is removed once the new one is attached. Default false (both stay).
+            To swap in a file with a different name, use remove_attachment.
 
     Returns:
-        JSON with the files attached (filename, size) and the draft's entry_id.
+        JSON with the files attached (filename, size), files_replaced when
+        replace removed older copies, and the draft's entry_id.
         A file Outlook cannot read where it is (open in Excel or Word, say) is
         attached as an identical copy under the same name, with a note. One
         that still fails is listed in files_failed with Outlook's reason and
         the others are attached anyway (status "partial").
     """
-    def _add(outlook, namespace, entry_id, paths, account):
+    def _add(outlook, namespace, entry_id, paths, account, replace):
         wanted = _resolve_attachment_paths(paths)
         if not wanted:
             return json.dumps({"error": "No file given: paths must name at least one file on this PC."})
@@ -4389,8 +4480,14 @@ async def add_attachment(entry_id: str, paths: str, account: str = "") -> str:
             item = namespace.GetItemFromID(entry_id)
         if bool(_safe_get(lambda: item.Sent, False)):
             return json.dumps({"error": "That message has already been sent; files can only be added to drafts."})
+        before = _attachment_rows(item) if replace else []
         added, failed, tmpdir = _attach_files(item, wanted)
         try:
+            # Older copies go only once their replacement is on the draft; they sit below
+            # the new attachments, so their indices have not moved.
+            new_names = {a["filename"].lower() for a in added}
+            replaced = [r for r in before if not r["inline"] and r["filename"].lower() in new_names]
+            _remove_attachments(item, [r["index"] for r in replaced])
             if added:
                 item.Save()
         finally:
@@ -4401,14 +4498,82 @@ async def add_attachment(entry_id: str, paths: str, account: str = "") -> str:
             "files_attached": added,
             "attachment_count": int(_safe_get(lambda: item.Attachments.Count, 0) or 0),
         }
+        if replaced:
+            result["files_replaced"] = [{"filename": r["filename"], "size": r["size"]} for r in replaced]
         if failed:
             result["files_failed"] = failed
         return json.dumps(result, indent=2, default=str)
 
     try:
-        return await bridge.call(_add, entry_id, paths, account)
+        return await bridge.call(_add, entry_id, paths, account, replace)
     except Exception as e:
         return f"Error adding attachment: {format_com_error(e)}"
+
+
+# =====================================================================
+# TOOL: remove_attachment
+# =====================================================================
+
+@mcp.tool()
+async def remove_attachment(
+    entry_id: str,
+    attachment_index: int = 0,
+    filename: str = "",
+    all_files: bool = False,
+    account: str = "",
+) -> str:
+    """Remove a file attachment from an existing draft (email, reply, forward
+    or unsent meeting). Nothing is sent. Only the draft's copy goes; the file
+    on disk is untouched.
+
+    BEFORE CALLING THIS: say which file will be removed and ask; call it only
+    after the user says yes. To swap a file for a newer version with the same
+    name, add_attachment with replace=true does it in one call.
+
+    Give exactly one of attachment_index, filename or all_files. Pictures in
+    the body (a signature logo, a pasted image) are attachments too and are
+    never removed here: list_attachments marks them inline.
+
+    Args:
+        entry_id: EntryID of the draft.
+        attachment_index: 1-based index from list_attachments.
+        filename: Exact filename (case-insensitive). If the draft holds
+            several copies under that name, all of them are removed.
+        all_files: True removes every file attachment, leaving inline pictures.
+        account: Optional. Account display name (or substring). Only needed
+            if entry_id is ambiguous across stores.
+
+    Returns:
+        JSON with status "removed", files_removed (filename, size), the
+        remaining attachments as list_attachments gives them, and entry_id.
+    """
+    def _remove(outlook, namespace, entry_id, attachment_index, filename, all_files, account):
+        if account:
+            store = _require_store(namespace, account)
+            item = namespace.GetItemFromID(entry_id, store.StoreID)
+        else:
+            item = namespace.GetItemFromID(entry_id)
+        if bool(_safe_get(lambda: item.Sent, False)):
+            return json.dumps({"error": "That message has been sent or received; attachments can only be removed "
+                                        "from drafts."})
+        rows = _attachment_rows(item)
+        picked, error = _pick_attachments(rows, attachment_index, filename, all_files)
+        if error:
+            return json.dumps({"error": error, "attachments": rows}, indent=2, default=str)
+        _remove_attachments(item, picked)
+        item.Save()
+        return json.dumps({
+            "status": "removed",
+            "sent": False,
+            "entry_id": str(_safe_get(lambda: item.EntryID) or entry_id),
+            "files_removed": [{"filename": r["filename"], "size": r["size"]} for r in rows if r["index"] in picked],
+            "attachments": _attachment_rows(item),
+        }, indent=2, default=str)
+
+    try:
+        return await bridge.call(_remove, entry_id, attachment_index, filename, all_files, account)
+    except Exception as e:
+        return f"Error removing attachment: {format_com_error(e)}"
 
 
 # =====================================================================

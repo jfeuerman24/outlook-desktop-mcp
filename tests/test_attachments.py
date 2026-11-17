@@ -126,6 +126,59 @@ class AttachFilesTests(unittest.TestCase):
         self.assertIn("add_attachment", extra["warning"])
 
 
+ROWS = [
+    {"index": 1, "filename": "logo.png", "size": 9, "inline": True},
+    {"index": 2, "filename": "NDA.docx", "size": 10, "inline": False},
+    {"index": 3, "filename": "Model.xlsx", "size": 20, "inline": False},
+    {"index": 4, "filename": "nda.docx", "size": 11, "inline": False},
+]
+
+
+class PickAttachmentsTests(unittest.TestCase):
+    def test_exactly_one_selector(self):
+        self.assertIn("exactly one", server._pick_attachments(ROWS)[1])
+        self.assertIn("exactly one", server._pick_attachments(ROWS, index=2, filename="NDA.docx")[1])
+
+    def test_by_index(self):
+        self.assertEqual(server._pick_attachments(ROWS, index=3), ([3], None))
+        self.assertIn("no attachment 9", server._pick_attachments(ROWS, index=9)[1])
+
+    def test_an_inline_picture_is_refused_by_index(self):
+        picked, error = server._pick_attachments(ROWS, index=1)
+        self.assertEqual(picked, [])
+        self.assertIn("picture in the body", error)
+
+    def test_by_filename_takes_every_copy_whatever_the_case(self):
+        self.assertEqual(server._pick_attachments(ROWS, filename=' "nda.DOCX" '), ([2, 4], None))
+        picked, error = server._pick_attachments(ROWS, filename="logo.png")
+        self.assertEqual(picked, [])
+        self.assertIn("Model.xlsx", error)
+
+    def test_all_files_leaves_inline_pictures(self):
+        self.assertEqual(server._pick_attachments(ROWS, all_files=True), ([2, 3, 4], None))
+        self.assertIn("no file attachments", server._pick_attachments(ROWS[:1], all_files=True)[1])
+
+    def test_removal_runs_from_the_highest_index_down(self):
+        deleted = []
+
+        class Att:
+            def __init__(self, i):
+                self.i = i
+
+            def Delete(self):
+                deleted.append(self.i)
+
+        class Atts:
+            def Item(self, i):
+                return Att(i)
+
+        class Item:
+            Attachments = Atts()
+
+        server._remove_attachments(Item(), [2, 4, 2])
+        self.assertEqual(deleted, [4, 2])
+
+
 def _refuse_once(attachments: FakeAttachments, path: str):
     """An Add that fails for ``path`` itself but accepts a copy of it elsewhere."""
     real = attachments.Add

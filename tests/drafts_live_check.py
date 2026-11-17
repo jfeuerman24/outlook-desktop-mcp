@@ -143,6 +143,40 @@ async def run():
                 r = await call("add_attachment", entry_id=entry_id, paths="")
                 check("error" in r, "empty paths is a clean error")
 
+                log("\nrecipients are read back from Outlook")
+                r = await call("update_draft", entry_id=entry_id, to="live-check-2@example.com",
+                               cc="live-check@example.com")
+                check(r.get("to") == "live-check-2@example.com" and r.get("cc") == "live-check@example.com",
+                      f"to/cc as Outlook stored them: {r.get('to')!r} / {r.get('cc')!r}")
+                check([(x["address"], x["type"]) for x in r.get("recipients", [])]
+                      == [("live-check@example.com", "cc"), ("live-check-2@example.com", "to")],
+                      "the recipient already on the draft moved to CC; the new one was added")
+                check("recipient_warning" not in r, "no directory path among the recipients")
+
+                log("\nremove_attachment and add_attachment(replace)")
+                r = await call("list_attachments", entry_id=entry_id)
+                check([x["filename"] for x in r] == ["live check a.txt", "live check b.txt"]
+                      and not any(x["inline"] for x in r), "two files listed, neither inline")
+                r = await call("remove_attachment", entry_id=entry_id, attachment_index=1)
+                check(r.get("status") == "removed" and [x["filename"] for x in r["attachments"]] == ["live check b.txt"],
+                      "removed by index")
+                r = await call("remove_attachment", entry_id=entry_id, filename="LIVE CHECK A.TXT")
+                check("error" in r, "a name that is not there is a clean error")
+                r = await call("remove_attachment", entry_id=entry_id)
+                check("error" in r, "no selector is a clean error")
+                with open(b, "w") as f:
+                    f.write("b is longer now")
+                r = await call("add_attachment", entry_id=entry_id, paths=b, replace=True)
+                check(r.get("attachment_count") == 1 and len(r.get("files_replaced", [])) == 1,
+                      "replace: one copy of the file, the old one gone")
+                r = await call("list_attachments", entry_id=entry_id)
+                check(len(r) == 1 and r[0]["size"] >= 15, f"the draft holds the new version ({r[0]['size']} bytes)")
+                r = await call("add_attachment", entry_id=entry_id, paths=a)
+                r = await call("remove_attachment", entry_id=entry_id, filename="live check B.txt")
+                check([x["filename"] for x in r.get("attachments", [])] == ["live check a.txt"], "removed by filename")
+                r = await call("add_attachment", entry_id=entry_id, paths=b)
+                check(r.get("attachment_count") == 2, "two files again for the rest of the check")
+
                 log("\nopen the draft in an Outlook window (the script's own draft)")
                 own.display()
                 check(own.inspector() is not None, "window is open")

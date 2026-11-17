@@ -136,6 +136,9 @@ Give five or six examples tuned to the accounts you just saw, for instance:
 - "Draft a reply saying I can do Thursday." You first show a few lines about the thread and the
   recipients Outlook would use, then the reply; once they agree it lands in Drafts, where they
   open it and press Send.
+- "Swap the NDA on that draft for the signed one." `add_attachment` with `replace` when the
+  filename is the same, otherwise `remove_attachment` and `add_attachment`; a signature logo
+  is never removed.
 - "Open that email in Outlook." `open_in_outlook` shows it in Outlook's own window.
 - "Set up a 30-minute meeting with alex@example.com tomorrow at 2pm." The invitation opens in an
   Outlook window, unsent, for them to review and send. If they want a Teams link, they click
