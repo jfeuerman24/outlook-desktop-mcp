@@ -13,8 +13,8 @@ this computer and say **"let's get started"**. Claude does the rest.
   tasks, pull a whole email thread together, find things, and write drafts.
 - **Nothing is sent unless the person switches sending on.** Email drafts wait in the Drafts
   folder and unsent meetings open in an Outlook window, for the person to read and press Send.
-  Sending from Claude is off by default (see "Sending email" below). There is no tool that
-  accepts or declines an invitation, sends a meeting invitation, or cancels a meeting.
+  Sending from Claude is off by default (see "Sending email" below), and that includes
+  answering an invitation or cancelling a meeting. New meeting invitations are never sent.
 - Nothing leaves the PC except what Claude reads into the conversation, exactly as if the
   person had pasted the email in.
 - No passwords, no Microsoft account setup, no IT approval. It talks to the Outlook program the
@@ -142,6 +142,10 @@ Give five or six examples tuned to the accounts you just saw, for instance:
   is never removed.
 - "Reply to all of these and copy Chris." `draft_reply` takes `cc` and `bcc`, added to the
   recipients Outlook's reply already has.
+- "Did Jeremy send an invite, and for when?" Invitations, cancellations and responses show up
+  in `list_emails` and `search_emails` with `item_type` and the meeting's date.
+  `search_events` also matches the organiser and attendees.
+- "Accept that, and tell him Chris may be late." `respond_to_invite`, once sending is on.
 - "Open that email in Outlook." `open_in_outlook` shows it in Outlook's own window.
 - "Set up a 30-minute meeting with alex@example.com tomorrow at 2pm." The invitation opens in an
   Outlook window, unsent, for them to review and send. If they want a Teams link, they click
@@ -177,7 +181,17 @@ at once. `send_status` reports progress; `cancel_send` stops the ones not gone y
 called the moment the person says stop. A sent email cannot be recalled. Closing Claude or
 Outlook stops the batch; what was not sent is still in Drafts. If the batch reports "stopped",
 Outlook did not answer (often its own permission prompt on the PC): have the person check Sent
-Items before starting again. Meeting invitations are never sent from here.
+Items before starting again. New meeting invitations are never sent from here.
+
+Two more tools send, under the same `allow_send` switch and the same pattern (first call
+describes and returns a `confirm_token`; show the person; second call only after a yes):
+
+- `respond_to_invite` accepts, tentatively accepts or declines an invitation, with an optional
+  note to the organiser. Show the meeting's subject, date and time, organiser, and the response.
+  Outlook's "Propose New Time" is not available: use tentative or decline with the suggested
+  time in the note, or `draft_reply` on the invitation.
+- `cancel_meeting` cancels a meeting the person organises and tells the attendees. Show the
+  meeting and the list of attendees. An invitation that was never sent is just deleted.
 
 ## When the person says "update it" (or "get the latest version")
 
@@ -216,9 +230,13 @@ update never changes them.
   rights without asking first and explaining what it does.
 - Edit Claude's settings file only through `scripts\configure_claude_desktop.py`, which keeps a
   backup. Never hand-edit it.
-- Send only through `send_drafts`, only when the person asks for email to be sent, and only
-  after they have seen the list it returns and said yes to sending. Never switch `allow_send`
-  on unasked, and do not offer to send as the next step after writing a draft.
+- Send only through `send_drafts`, `respond_to_invite` and `cancel_meeting`, only when the
+  person asks for that, and only after they have seen what the first call returns and said yes
+  to sending. Never switch `allow_send` on unasked, and do not offer to send as the next step
+  after writing a draft.
+- When the person says something is in their inbox and a search finds nothing, the search is
+  wrong, not the person: list the inbox for that period without a query, and widen date ranges
+  on the calendar, before saying it is not there.
 - Drafts are written in the chat first. When asked for an email, reply or meeting, show the
   whole thing in the conversation, revise it there, and then ask explicitly whether to put it
   in Outlook. Call `draft_email`, `draft_reply`, `draft_forward`, `draft_forward_event` or

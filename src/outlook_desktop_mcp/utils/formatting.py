@@ -60,8 +60,61 @@ def _flag(item) -> dict:
     return out
 
 
+# Items that sit in mail folders beside emails: invitations and the messages about them.
+MEETING_ITEM_TYPES = {
+    53: "meeting_request",
+    54: "meeting_cancellation",
+    55: "meeting_declined",       # someone's response to a meeting the user organises
+    56: "meeting_accepted",
+    57: "meeting_tentative",
+    181: "meeting_forward_notification",
+}
+MAIL_CLASS = 43
+
+
+def is_mail_like(item) -> bool:
+    """True for an email and for the meeting items that arrive like one."""
+    try:
+        kind = int(item.Class)
+    except Exception:
+        return False
+    return kind == MAIL_CLASS or kind in MEETING_ITEM_TYPES
+
+
+def meeting_details(item) -> dict:
+    """The meeting a meeting item is about: when, where, who organises it and how the user
+    has answered. Read from the calendar entry Outlook ties to the item, without adding
+    one (``GetAssociatedAppointment(False)``)."""
+    try:
+        appt = item.GetAssociatedAppointment(False)
+    except Exception:
+        appt = None
+    if appt is None:
+        return {"note": "Outlook has no calendar entry for this item (the meeting was deleted, or this "
+                        "message is out of date)."}
+    return {
+        "start": iso(_safe(lambda: appt.Start, None)),
+        "end": iso(_safe(lambda: appt.End, None)),
+        "location": str(_safe(lambda: appt.Location) or ""),
+        "organizer": str(_safe(lambda: appt.Organizer) or ""),
+        "is_recurring": bool(_safe(lambda: appt.IsRecurring, False)),
+        "your_response": RESPONSE_NAMES.get(int(_safe(lambda: appt.ResponseStatus, 0) or 0), "unknown"),
+        "event_entry_id": str(_safe(lambda: appt.EntryID) or ""),
+    }
+
+
 def format_email_summary(item) -> dict:
-    """Extract key fields from an Outlook MailItem into a dict."""
+    """Extract key fields from an Outlook MailItem, or a meeting item in a mail folder,
+    into a dict. A meeting item also carries ``item_type`` and ``meeting``."""
+    summary = _mail_summary(item)
+    kind = MEETING_ITEM_TYPES.get(int(_safe(lambda: item.Class, MAIL_CLASS) or MAIL_CLASS))
+    if kind:
+        summary["item_type"] = kind
+        summary["meeting"] = meeting_details(item)
+    return summary
+
+
+def _mail_summary(item) -> dict:
     return {
         "entry_id": item.EntryID,
         "subject": item.Subject or "(no subject)",
@@ -88,9 +141,15 @@ def format_email_full(item, body_max_length: int = DEFAULT_BODY_CHARS, trim_hist
     """
     result = format_email_summary(item)
     result["sent_time"] = iso(_safe(lambda: item.SentOn, None))
-    result["to"] = item.To or ""
-    result["cc"] = item.CC or ""
     result["recipients"] = format_recipients(item)
+    # A meeting item has no To/CC strings of its own; build them from its recipients.
+    for field in ("to", "cc"):
+        names = "; ".join(r["name"] for r in result["recipients"] if r["type"] == field)
+        result[field] = str(_safe(lambda: getattr(item, field.upper() if field == "cc" else "To")) or names)
+    if result.get("item_type") == "meeting_request":
+        result["how_to_answer"] = ("respond_to_invite accepts, tentatively accepts or declines this invitation "
+                                   "(it sends, so it needs allow_send and the user's yes); draft_reply writes "
+                                   "an email back to the organiser.")
     result.update(clean_body(item.Body or "", trim_history=trim_history, max_length=body_max_length))
     return result
 

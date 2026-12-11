@@ -62,7 +62,13 @@ from outlook_desktop_mcp.tools._folder_constants import (
     OL_FOLDER_DRAFTS,
     OL_FOLDER_TASKS,
     OL_MEETING,
+    OL_MEETING_CANCELED,
+    OL_MEETING_RECEIVED,
     OL_NON_MEETING,
+    OL_RESPONSE_ACCEPTED,
+    OL_RESPONSE_DECLINED,
+    OL_RESPONSE_TENTATIVE,
+    RESPONSE_NAMES,
     OL_REQUIRED,
     OL_OPTIONAL,
     OL_TASK_ITEM,
@@ -71,6 +77,9 @@ from outlook_desktop_mcp.tools._folder_constants import (
     IMPORTANCE_NAMES,
 )
 from outlook_desktop_mcp.utils.formatting import (
+    MEETING_ITEM_TYPES,
+    attendee_responses,
+    is_mail_like,
     format_email_summary,
     format_email_full,
     format_event_summary,
@@ -107,6 +116,11 @@ _OL_CLASS_NAMES = {43: "email", 26: "appointment", 48: "task", 40: "contact", 44
 _OL_DISCARD = 1  # OlInspectorClose.olDiscard: close an unsaved item without keeping anything
 
 
+def _check_mail_like(item) -> str | None:
+    """Error string unless ``item`` is an email or a meeting item from a mail folder."""
+    return None if is_mail_like(item) else "Error: Entry ID does not refer to an email or meeting invitation."
+
+
 def _check_item_class(item, expected_class: int, label: str) -> str | None:
     """Return an error string if item is the wrong type, else None."""
     if item.Class != expected_class:
@@ -139,9 +153,8 @@ _INSTRUCTIONS = (
     "with invitations unsent). By default an unsent meeting opens in an Outlook window and an email draft "
     "stays in Drafts without one (the open_in_outlook setting: none, meetings or all); "
     "the open_in_outlook tool opens any saved item when the user asks for that. The user "
-    "reads it and presses Send themselves. There is no tool to respond to an "
-    "invitation or to cancel a meeting the user organised, because each of those would "
-    "send. Tell the user where the draft is and that they need to send it.\n\n"
+    "reads it and presses Send themselves. Tell the user where the draft is and that "
+    "they need to send it.\n\n"
     "SENDING IS ONE TOOL, OFF BY DEFAULT. send_drafts sends the emails in an account's "
     "Drafts folder, all of them, one at a time with a random pause between (20 to 45 "
     "seconds), in the background. It works only when the allow_send setting is on; turn "
@@ -151,8 +164,20 @@ _INSTRUCTIONS = (
     "ask, as its own question, whether to send; only after a yes, call it again with the "
     "confirm_token. Agreeing to a draft is not agreeing to send it. Drafts the user wrote "
     "themselves are in that folder too, so the list matters. send_status reports progress "
-    "and cancel_send stops what has not gone; a sent email cannot be recalled. Meeting "
-    "invitations are never sent by this server.\n\n"
+    "and cancel_send stops what has not gone; a sent email cannot be recalled. Two more "
+    "tools send, under the same allow_send setting and the same two calls (the first only "
+    "describes what would go and returns a confirm_token; show the user and ask; send "
+    "only after a yes): respond_to_invite accepts, tentatively accepts or declines an "
+    "invitation the user received, and cancel_meeting cancels a meeting the user "
+    "organises and tells the attendees. New meeting invitations are never sent by this "
+    "server.\n\n"
+    "INVITATIONS ARE IN THE INBOX TOO. list_emails and search_emails return meeting "
+    "requests, cancellations and attendees' responses beside emails, each with item_type "
+    "and a meeting block (start, end, organizer, your_response). An email has no "
+    "item_type. When the user says an invitation or email is in their inbox and a search "
+    "comes back empty, the search is what is wrong: list the inbox for the period "
+    "without a query before saying nothing arrived. search_events matches organiser and "
+    "attendees as well as the subject.\n\n"
     "WHEN TO USE THIS SERVER. This is the user's primary mailbox, calendar and task list. "
     "When the user asks about email, calendar, meetings, availability, tasks or a contact "
     "without naming a service, use these tools, not Gmail, Google Calendar or any other "
@@ -197,9 +222,10 @@ _INSTRUCTIONS = (
     "cancel_send\n"
     "- Calendar: list_calendars, list events, get_event (attendee responses, recurrence), "
     "create appointments (recurring too), draft_meeting (invitations unsent; recurring too), "
+    "respond_to_invite and cancel_meeting (both send; off unless allow_send is on), "
     "draft_forward_event (an invitation forwarded, unsent), move_event (to another calendar "
     "or account), update and delete (one occurrence or the series; not organised meetings), "
-    "search events\n"
+    "search events (subject, organiser, attendees)\n"
     "- Tasks: create, list, complete, delete to-do items\n"
     "- Categories: list and set color categories on any item\n"
     "- Rules: list and enable/disable mail rules\n"
@@ -997,7 +1023,7 @@ def _collect_summaries(folders, restriction: str, count: int, sender: str,
                 partial = True
                 break
             try:
-                if int(item.Class) != _OL_CLASS_MAIL:
+                if not is_mail_like(item):
                     continue
                 if sender and not native and not sender_matches(item, sender, get_smtp(item)):
                     continue
@@ -1394,7 +1420,7 @@ async def reply_context(
         else:
             item = namespace.GetItemFromID(entry_id)
             store = _safe_get(lambda: item.Parent.Store) or _require_store(namespace, "")
-        if err := _check_item_class(item, _OL_CLASS_MAIL, "mail item"):
+        if err := _check_mail_like(item):
             return err
 
         # Let Outlook work out the recipients exactly as Reply / Reply All would, then
@@ -1548,7 +1574,7 @@ async def mark_as_read(entry_id: str, account: str = "") -> str:
             item = namespace.GetItemFromID(entry_id, store.StoreID)
         else:
             item = namespace.GetItemFromID(entry_id)
-        if err := _check_item_class(item, _OL_CLASS_MAIL, "mail item"):
+        if err := _check_mail_like(item):
             return err
         subject = item.Subject
         item.UnRead = False
@@ -1587,7 +1613,7 @@ async def mark_as_unread(entry_id: str, account: str = "") -> str:
             item = namespace.GetItemFromID(entry_id, store.StoreID)
         else:
             item = namespace.GetItemFromID(entry_id)
-        if err := _check_item_class(item, _OL_CLASS_MAIL, "mail item"):
+        if err := _check_mail_like(item):
             return err
         subject = item.Subject
         item.UnRead = True
@@ -1700,7 +1726,7 @@ async def move_email(
     """
     def _move(outlook, namespace, entry_id, target_folder, account):
         item = namespace.GetItemFromID(entry_id)
-        if err := _check_item_class(item, _OL_CLASS_MAIL, "mail item"):
+        if err := _check_mail_like(item):
             return err
         subject = str(_safe_get(lambda: item.Subject) or "")
         where = _open_in_outlook(outlook, namespace, entry_id)
@@ -1816,7 +1842,7 @@ async def draft_reply(
             item = namespace.GetItemFromID(entry_id, store.StoreID)
         else:
             item = namespace.GetItemFromID(entry_id)
-        if err := _check_item_class(item, _OL_CLASS_MAIL, "mail item"):
+        if err := _check_mail_like(item):
             return err
         wanted = _resolve_attachment_paths(attachments)
         reply_item = item.ReplyAll() if reply_all else item.Reply()
@@ -2394,8 +2420,22 @@ def _com_date(date_str: str) -> str:
 _EVENT_SCAN_LIMIT = 2000  # occurrences inspected per calendar
 
 
+def _event_matches(item, query_lower: str) -> bool:
+    """Whether an event's subject, location, organiser or attendees contain the query: the
+    names Outlook shows first, and only if those miss, the attendees' email addresses (an
+    invitation from jmiller@redpathcpas.com titled after the client matches "redpath")."""
+    shown = " ".join(str(_safe_get(lambda a=a: getattr(item, a)) or "")
+                     for a in ("Subject", "Location", "Organizer", "RequiredAttendees", "OptionalAttendees"))
+    if query_lower in shown.lower():
+        return True
+    if int(_safe_get(lambda: item.MeetingStatus, OL_NON_MEETING) or 0) == OL_NON_MEETING:
+        return False
+    return any(query_lower in (rec.get("address") or "") for rec in format_recipients(item))
+
+
 def _events_in(calendars, start: datetime, end: datetime, count: int, subject_query: str = "") -> list:
-    """Event summaries across ``calendars`` overlapping [start, end], sorted by start."""
+    """Event summaries across ``calendars`` overlapping [start, end], sorted by start.
+    ``subject_query`` is matched by ``_event_matches``."""
     query_lower = subject_query.lower()
     results = []
     for label, folder in calendars:
@@ -2422,7 +2462,7 @@ def _events_in(calendars, start: datetime, end: datetime, count: int, subject_qu
             try:
                 if int(item.Class) != _OL_CLASS_APPOINTMENT:
                     continue
-                if query_lower and query_lower not in (item.Subject or "").lower():
+                if query_lower and not _event_matches(item, query_lower):
                     continue
                 key = (str(item.EntryID), str(item.Start))  # occurrences share the master's EntryID
                 if key in seen:
@@ -2974,7 +3014,7 @@ async def delete_event(entry_id: str, account: str = "", occurrence_date: str = 
 
     Nothing is sent. Meetings the user organises (including unsent ones made
     with draft_meeting) are refused, because cancelling them would send
-    notices to the attendees; the user cancels or discards those in Outlook.
+    notices to the attendees: cancel_meeting does that, with the user's yes.
     Deleting a received meeting removes it from the calendar without sending
     a response to the organiser.
 
@@ -3008,8 +3048,8 @@ async def delete_event(entry_id: str, account: str = "", occurrence_date: str = 
         if item.MeetingStatus == OL_MEETING:
             return (
                 f"Error: '{subject}' is a meeting the user organises. Deleting it would send "
-                "cancellation notices, which this server never does. Ask the user to cancel "
-                "or discard it in Outlook."
+                "cancellation notices. Use cancel_meeting, which lists the attendees first and "
+                "sends only after the user says yes."
             )
 
         if recurring and occurrence_date:
@@ -3039,8 +3079,307 @@ async def delete_event(entry_id: str, account: str = "", occurrence_date: str = 
         return f"Error deleting event: {format_com_error(e)}"
 
 
-# (There is deliberately no respond_to_meeting: accepting or declining an
-#  invitation sends a message to the organiser, and this server never sends.)
+# =====================================================================
+# TOOLS: respond_to_invite, cancel_meeting
+# =====================================================================
+#
+# Both send a message (a response to the organiser, a cancellation to the attendees), so both
+# follow send_drafts: refused unless allow_send is on, and two calls. The first sends nothing,
+# describes what would go and returns a token; the second, with the token, does it.
+
+_PENDING: dict = {"action": None}
+_PR_F_INVITED = "http://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/8229000B"
+_RESPONSES = {
+    "accept": (OL_RESPONSE_ACCEPTED, "accepted"),
+    "tentative": (OL_RESPONSE_TENTATIVE, "tentatively accepted"),
+    "decline": (OL_RESPONSE_DECLINED, "declined"),
+}
+
+
+def _issue_token(kind: str, key: tuple) -> str:
+    """Remember one pending action and hand back the token that confirms it."""
+    token = secrets.token_hex(4)
+    _PENDING["action"] = {"token": token, "kind": kind, "key": key, "at": time.monotonic()}
+    return token
+
+
+def _token_error(kind: str, key: tuple, token: str) -> str | None:
+    """None when ``token`` confirms exactly this action; otherwise why not. A token is used up
+    by a successful check."""
+    pending = _PENDING["action"]
+    if pending is None or pending["token"] != (token or "").strip() or pending["kind"] != kind:
+        return ("That confirm_token does not match a pending request. Call the tool without a token, show the "
+                "user what it returns, and use the token from that call.")
+    if pending["key"] != key:
+        return ("The request changed since the user was shown it (a different meeting, response or note). Call "
+                "the tool without a token and ask the user again.")
+    if time.monotonic() - pending["at"] > _PREVIEW_TTL_S:
+        _PENDING["action"] = None
+        return "That confirmation is more than 30 minutes old. Call the tool without a token and ask the user again."
+    _PENDING["action"] = None
+    return None
+
+
+def _appointment_for(namespace, entry_id: str, account: str, add_to_calendar: bool):
+    """``(appointment, error)`` for an entry_id that is either a calendar event or a meeting
+    request in a mail folder. A request whose meeting is not on the calendar yet is put there
+    only when ``add_to_calendar`` is set (Outlook needs the calendar entry to respond)."""
+    if account:
+        item = namespace.GetItemFromID(entry_id, _require_store(namespace, account).StoreID)
+    else:
+        item = namespace.GetItemFromID(entry_id)
+    kind = int(_safe_get(lambda: item.Class, 0) or 0)
+    if kind == _OL_CLASS_APPOINTMENT:
+        return item, None
+    if kind != 53:
+        what = MEETING_ITEM_TYPES.get(kind, "").replace("_", " ") or "not a meeting invitation"
+        return None, f"That item is {what}; give the entry_id of a meeting request or of the event on the calendar."
+    appt = _safe_get(lambda: item.GetAssociatedAppointment(False))
+    if appt is None and add_to_calendar:
+        appt = _safe_get(lambda: item.GetAssociatedAppointment(True))
+    if appt is None:
+        return None, ("Outlook has no calendar entry for that invitation: the meeting was deleted or cancelled, "
+                      "or the invitation is out of date.")
+    return appt, None
+
+
+def _meeting_brief(appt) -> dict:
+    return {
+        "subject": str(_safe_get(lambda: appt.Subject) or ""),
+        "start": iso(_safe_get(lambda: appt.Start)),
+        "end": iso(_safe_get(lambda: appt.End)),
+        "location": str(_safe_get(lambda: appt.Location) or ""),
+        "organizer": str(_safe_get(lambda: appt.Organizer) or ""),
+        "is_recurring": bool(_safe_get(lambda: appt.IsRecurring, False)),
+    }
+
+
+@mcp.tool()
+async def respond_to_invite(entry_id: str, response: str, note: str = "", account: str = "",
+                            confirm_token: str = "") -> str:
+    """Accept, tentatively accept or decline a meeting invitation the user
+    received. THIS SENDS the response to the organiser, so it is off until the
+    allow_send setting is on and it takes two calls:
+
+    1. Call it without confirm_token. Nothing is sent or changed. It returns
+       the meeting (subject, date and time, organiser), the response and the
+       note that would go, and a confirm_token.
+    2. Show the user exactly that in the chat and ask, as its own question,
+       whether to send it.
+    3. Only after a yes, call it again with the same entry_id, response and
+       note plus the confirm_token.
+
+    The calendar is updated as it would be from Outlook's own buttons: an
+    accepted or tentative meeting stays on the calendar with that status, a
+    declined one is removed. To suggest another time, use tentative or decline
+    with the suggestion in note (Outlook's "Propose New Time" is not available
+    to programs), or write to the organiser with draft_reply. A response
+    cannot be recalled; a later call with a different response replaces it.
+
+    Args:
+        entry_id: The invitation in a mail folder (item_type "meeting_request"
+            from list_emails or search_emails) or the event on the calendar
+            (from list_events, search_events or get_event).
+        response: "accept", "tentative" or "decline".
+        note: Optional. A short message to the organiser, sent with the response.
+        account: Optional. Account display name (or substring). Only needed
+            if entry_id is ambiguous across stores.
+        confirm_token: The token from the first call, once the user has agreed.
+
+    Returns:
+        Without a token: JSON with status "preview", sent=false, the meeting,
+        the response and note, and confirm_token. With a token: status
+        "response_sent", sent=true and the meeting.
+    """
+    if not settings.get("allow_send"):
+        return json.dumps({"error": _SEND_OFF, "sent": False})
+    choice = (response or "").strip().lower()
+    if choice not in _RESPONSES:
+        return json.dumps({"error": "response must be accept, tentative or decline.", "sent": False})
+    note = (note or "").strip()
+    key = (entry_id, choice, note)
+
+    def _preview(outlook, namespace, entry_id, account):
+        appt, error = _appointment_for(namespace, entry_id, account, add_to_calendar=False)
+        if error:
+            return {"error": error}
+        status = int(_safe_get(lambda: appt.MeetingStatus, OL_NON_MEETING) or 0)
+        if status == OL_MEETING:
+            return {"error": "The user organises this meeting, so there is nothing to respond to. cancel_meeting "
+                             "cancels it."}
+        if status == OL_MEETING_CANCELED:
+            return {"error": "The organiser cancelled this meeting. delete_event removes it from the calendar."}
+        if status != OL_MEETING_RECEIVED:
+            return {"error": "That event is a personal appointment, not an invitation from someone else."}
+        return {"meeting": _meeting_brief(appt),
+                "current_response": RESPONSE_NAMES.get(int(_safe_get(lambda: appt.ResponseStatus, 0) or 0), "unknown")}
+
+    def _respond(outlook, namespace, entry_id, account, choice, note):
+        appt, error = _appointment_for(namespace, entry_id, account, add_to_calendar=True)
+        if error:
+            return {"error": error}
+        if int(_safe_get(lambda: appt.MeetingStatus, OL_NON_MEETING) or 0) != OL_MEETING_RECEIVED:
+            return {"error": "That event is no longer an invitation the user can respond to."}
+        brief = _meeting_brief(appt)
+        reply = appt.Respond(_RESPONSES[choice][0], True, False)  # no dialogs; the response comes back unsent
+        if reply is None:
+            return {"status": "response_recorded", "sent": False, "meeting": brief,
+                    "note": "The organiser did not ask for responses, so Outlook recorded the answer on the "
+                            "calendar and sent nothing."}
+        if note:
+            reply.Body = note
+        reply.Send()
+        out = {"status": "response_sent", "sent": True, "response": _RESPONSES[choice][1], "meeting": brief}
+        if choice == "decline":
+            # Outlook's own Decline button removes the meeting; Respond leaves it behind.
+            try:
+                appt.Delete()
+                out["calendar"] = "removed from the calendar"
+            except Exception as e:
+                out["calendar"] = f"still on the calendar (could not be removed: {format_com_error(e)})"
+        return out
+
+    try:
+        if not (confirm_token or "").strip():
+            found = await bridge.call(_preview, entry_id, account)
+            if "error" in found:
+                return json.dumps({**found, "sent": False}, indent=2, default=str)
+            return json.dumps({
+                "status": "preview", "sent": False, **found,
+                "response": _RESPONSES[choice][1], "note_to_organizer": note,
+                "confirm_token": _issue_token("respond", key),
+                "note": "Nothing has been sent. Show the user this meeting and the response, and ask whether to "
+                        "send it; only after a yes, call again with the same arguments and confirm_token.",
+            }, indent=2, default=str)
+        if error := _token_error("respond", key, confirm_token):
+            return json.dumps({"error": error, "sent": False})
+        return json.dumps(await bridge.call(_respond, entry_id, account, choice, note), indent=2, default=str)
+    except Exception as e:
+        return f"Error responding to the invitation: {format_com_error(e)}"
+
+
+@mcp.tool()
+async def cancel_meeting(entry_id: str, note: str = "", account: str = "", occurrence_date: str = "",
+                         whole_series: bool = False, confirm_token: str = "") -> str:
+    """Cancel a meeting the user organises. THIS SENDS a cancellation to every
+    attendee and removes the meeting from the calendar, so it is off until the
+    allow_send setting is on and it takes two calls:
+
+    1. Call it without confirm_token. Nothing is sent or changed. It returns
+       the meeting, the attendees who would be told, and a confirm_token.
+    2. Show the user that in the chat and ask, as its own question, whether
+       to cancel.
+    3. Only after a yes, call it again with the same arguments plus the
+       confirm_token.
+
+    An invitation that was never sent (made with draft_meeting and still
+    unsent) has nobody to tell: it is deleted and nothing is sent. For a
+    recurring series say which occurrence (occurrence_date) or that the whole
+    series goes (whole_series=true). A cancellation cannot be recalled. For a
+    meeting someone else organises use respond_to_invite or delete_event.
+
+    Args:
+        entry_id: EntryID of the event (from list_events, search_events or get_event).
+        note: Optional. A short message to the attendees, sent with the cancellation.
+        account: Optional. Account display name (or substring). Only needed
+            if entry_id is ambiguous across stores.
+        occurrence_date: Optional, recurring series only. The date of the one
+            occurrence to cancel ("2026-11-10").
+        whole_series: Recurring series only. True cancels every occurrence.
+        confirm_token: The token from the first call, once the user has agreed.
+
+    Returns:
+        Without a token: JSON with status "preview", sent=false, the meeting,
+        attendees, will_send and confirm_token. With a token: status
+        "meeting_cancelled" with sent true or false.
+    """
+    if not settings.get("allow_send"):
+        return json.dumps({"error": _SEND_OFF, "sent": False})
+    note = (note or "").strip()
+    key = (entry_id, note, (occurrence_date or "").strip(), bool(whole_series))
+
+    def _target(namespace, entry_id, account, occurrence_date, whole_series):
+        """``(event, error dict)``: the organised meeting or the one occurrence to cancel."""
+        if account:
+            item = namespace.GetItemFromID(entry_id, _require_store(namespace, account).StoreID)
+        else:
+            item = namespace.GetItemFromID(entry_id)
+        if int(_safe_get(lambda: item.Class, 0) or 0) != _OL_CLASS_APPOINTMENT:
+            return None, {"error": "Give the entry_id of the event on the calendar."}
+        if int(_safe_get(lambda: item.MeetingStatus, OL_NON_MEETING) or 0) != OL_MEETING:
+            return None, {"error": "The user does not organise that event. delete_event removes a personal "
+                                   "appointment or a received meeting; respond_to_invite declines an invitation."}
+        if bool(_safe_get(lambda: item.IsRecurring, False)) and int(_safe_get(lambda: item.RecurrenceState, 0) or 0) == 1:
+            if occurrence_date:
+                occurrence, err = _occurrence_of(item, occurrence_date)
+                return (occurrence, None) if occurrence is not None else (None, json.loads(err))
+            if not whole_series:
+                return None, {"error": "That is a recurring series. Pass occurrence_date to cancel one occurrence, "
+                                       "or whole_series=true to cancel them all."}
+        return item, None
+
+    def _invited(item) -> bool:
+        """Whether the invitation ever went out. Unreadable counts as sent, the careful reading."""
+        try:
+            return bool(item.PropertyAccessor.GetProperty(_PR_F_INVITED))
+        except Exception:
+            return True
+
+    def _attendees(item) -> list[dict]:
+        people, _groups = attendee_responses(item)
+        return [p for p in people if p["response"] != "organized"]
+
+    def _preview(outlook, namespace, entry_id, account, occurrence_date, whole_series):
+        item, error = _target(namespace, entry_id, account, occurrence_date, whole_series)
+        if error:
+            return error
+        attendees = _attendees(item)
+        will_send = _invited(item) and bool(attendees)
+        return {"meeting": _meeting_brief(item), "attendees": attendees, "will_send": will_send,
+                "scope": "one occurrence" if occurrence_date else ("whole series" if whole_series else "the meeting")}
+
+    def _cancel(outlook, namespace, entry_id, account, occurrence_date, whole_series, note):
+        item, error = _target(namespace, entry_id, account, occurrence_date, whole_series)
+        if error:
+            return error
+        brief = _meeting_brief(item)
+        attendees = _attendees(item)
+        if not (_invited(item) and attendees):
+            item.Delete()
+            return {"status": "meeting_cancelled", "sent": False, "meeting": brief,
+                    "note": "The invitation had never been sent, so the meeting was deleted and nobody was told."}
+        item.MeetingStatus = OL_MEETING_CANCELED
+        if note:
+            item.Body = note
+        item.Send()
+        out = {"status": "meeting_cancelled", "sent": True, "meeting": brief,
+               "told": [a["name"] for a in attendees]}
+        try:
+            item.Delete()
+        except Exception as e:  # already gone, or Outlook is still sending
+            logger.debug("Cancelled meeting was not deleted: %s", e)
+        return out
+
+    try:
+        if not (confirm_token or "").strip():
+            found = await bridge.call(_preview, entry_id, account, occurrence_date, whole_series)
+            if "error" in found:
+                return json.dumps({**found, "sent": False}, indent=2, default=str)
+            return json.dumps({
+                "status": "preview", "sent": False, **found, "note_to_attendees": note,
+                "confirm_token": _issue_token("cancel", key),
+                "note": ("Nothing has been sent or changed. Show the user the meeting and the attendees and ask "
+                         "whether to cancel; only after a yes, call again with the same arguments and "
+                         "confirm_token." if found["will_send"] else
+                         "This invitation was never sent, so cancelling only deletes it and nobody is told. Ask "
+                         "the user, then call again with the same arguments and confirm_token."),
+            }, indent=2, default=str)
+        if error := _token_error("cancel", key, confirm_token):
+            return json.dumps({"error": error, "sent": False})
+        return json.dumps(await bridge.call(_cancel, entry_id, account, occurrence_date, whole_series, note),
+                          indent=2, default=str)
+    except Exception as e:
+        return f"Error cancelling the meeting: {format_com_error(e)}"
 
 
 # =====================================================================
@@ -3263,12 +3602,17 @@ async def search_events(
 ) -> str:
     """Search the user's primary calendar (Outlook) for events by keyword.
 
-    Searches event subjects within a date range. Results are sorted by
-    start time. Includes recurring event occurrences.
+    Matches the subject, location, organiser and attendees (names and email
+    addresses) within a date range, so a company's domain finds the meetings
+    its people set up whatever they are titled. Results are sorted by start
+    time. Includes recurring event occurrences. An invitation that has just
+    arrived is also in the Inbox: list_emails and search_emails show it with
+    item_type "meeting_request" and the meeting's date. When checking whether
+    a meeting's date is right, search a wide range, not only the date expected.
 
     Args:
-        query: The search term (case-insensitive substring match on subject).
-            Examples: "standup", "review", "1:1".
+        query: The search term (case-insensitive substring match).
+            Examples: "standup", "review", "1:1", "redpathcpas".
         start_date: Start of search range in ISO 8601 format. Default: 30
             days ago.
         end_date: End of search range. Default: 30 days from now.

@@ -20,7 +20,7 @@ has the access you already have, and only while Outlook is open.
 
 | Claude can | Claude cannot |
 |---|---|
-| List, search and read mail, calendars and tasks. Save attachments to a folder. Write draft emails and replies. Prepare meeting invitations. Create and change appointments and tasks. Move and mark mail, set categories, switch rules on and off. | Send email unless you have switched sending on. Send meeting invitations. Accept or decline invitations. Cancel meetings you organised. |
+| List, search and read mail, calendars and tasks. Save attachments to a folder. Write draft emails and replies. Prepare meeting invitations. Create and change appointments and tasks. Move and mark mail, set categories, switch rules on and off. | Send email, answer an invitation or cancel a meeting unless you have switched sending on, and then only after showing you what will go. Send new meeting invitations. |
 
 > **This is a fork** of [Aanerud/outlook-desktop-mcp](https://github.com/Aanerud/outlook-desktop-mcp)
 > (AGPL-3.0, see [LICENSE](LICENSE)). It is Windows-only and writes drafts instead of sending (sending is opt-in); the changes are listed
@@ -164,6 +164,8 @@ You have three options:
 | `draft_reply` | Write a reply or reply-all (with extra `cc`/`bcc` if wanted) above the quoted thread, or answer a list point by point with `inline_replies` (each answer in red under the paragraph it answers, inside the quoted message), save to Drafts, optional attachments. **Not sent.** |
 | `draft_forward` | Forward an email with Outlook's own Forward() (FW: subject, header block, quoted message, attachments), your note above it, saved to Drafts. Can forward the newest message of the thread and pull in attachments from earlier messages; `inline_notes` writes your comments in red under the paragraphs they refer to. **Not sent.** |
 | `send_drafts` | **Sends** the emails in an account's Drafts folder, one at a time with a random 20-45 s pause, in the background. Off unless `allow_send` is on; the first call only lists, the second (with its token) sends that list |
+| `respond_to_invite` | **Sends** your accept, tentative or decline to a meeting's organiser, with an optional note. Off unless `allow_send` is on; the first call only describes, the second (with its token) sends |
+| `cancel_meeting` | **Sends** a cancellation for a meeting you organise and removes it; same switch and two calls. A never-sent invitation is simply deleted |
 | `send_status`, `cancel_send` | Progress of the running send batch; stop the emails that have not gone yet |
 | `update_draft` | Change an existing draft's note, inline answers, subject or recipients instead of making a new one. **Not sent.** |
 | `mark_as_read` | Mark a specific email as read |
@@ -341,7 +343,17 @@ Sending is off until you ask for it ("turn on sending"), which sets `allow_send`
 Drafts. A sent email cannot be recalled. Closing Claude or Outlook stops the batch. A draft
 without a recipient, or one Outlook cannot resolve, is skipped and reported. If Outlook shows
 its own "a program is trying to send" prompt, the batch stops until you have dealt with it;
-check Sent Items before starting again. Meeting invitations are never sent from here.
+check Sent Items before starting again. New meeting invitations are never sent from here.
+
+The same switch covers two calendar actions, each with the same show-then-confirm step:
+"accept Thursday's invite" (`respond_to_invite`: accept, tentative or decline, with a note)
+and "cancel Friday's check-in" (`cancel_meeting`, for meetings you organise). Outlook's
+"Propose New Time" is not available to programs; a tentative or decline with the suggestion in
+the note does the same job.
+
+Invitations, cancellations and attendees' responses appear in `list_emails` and
+`search_emails` beside ordinary mail, marked with `item_type` and carrying the meeting's
+date, so "did they send an invite, and for when?" is answered from the Inbox.
 `tests/send_live_check.py` exercises all of this by sending two emails to your own address.
 
 ### Reading attachments

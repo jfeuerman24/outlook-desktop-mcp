@@ -3,6 +3,38 @@
 All notable changes to this fork. The version is in `pyproject.toml` and
 `outlook_desktop_mcp.__version__`; `outlook-desktop-mcp.exe --version` and `health_check` report it.
 
+## 0.14.0 - 2026-12-11
+
+### Fixed
+- **Meeting invitations in the Inbox were invisible.** `list_emails` and `search_emails`
+  dropped everything that was not a plain email, so an invitation that arrived an hour after
+  a thread's last message could not be found by subject, sender or date, and Claude reported
+  that nothing had come. Meeting requests, cancellations and attendees' responses are now
+  returned beside emails, each with `item_type` (`meeting_request`, `meeting_cancellation`,
+  `meeting_accepted`, `meeting_tentative`, `meeting_declined`) and a `meeting` block: start,
+  end, location, organizer, `your_response` and the calendar event's id. `read_email`,
+  `reply_context`, `draft_reply`, `move_email` and mark read/unread accept them too, so a
+  reply can go on the invitation itself.
+- **`search_events` matched the subject only.** An invitation from jmiller@redpathcpas.com
+  titled "Heartland QoE Kickoff" was not found by "Redpath". It now matches location,
+  organiser and attendee names, and attendees' email addresses when the names miss.
+
+### Added
+- **`respond_to_invite`**: accept, tentatively accept or decline an invitation, with an
+  optional note to the organiser. It sends, so it is refused unless `allow_send` is on and
+  takes two calls like `send_drafts`: the first returns the meeting and the response for
+  the user to see, with a `confirm_token`; the second sends, and only if the meeting,
+  response and note are the ones that were shown. A declined meeting is removed from the
+  calendar, as Outlook's own button does. "Propose New Time" is not available to programs.
+- **`cancel_meeting`**: cancel a meeting the user organises and tell the attendees, with the
+  same switch and two calls; the first lists the attendees. An invitation that was never
+  sent is deleted and nobody is told. A recurring series needs `occurrence_date` or
+  `whole_series`.
+- The server's instructions say that an empty search does not outweigh the user saying an
+  item is in their inbox: list the period without a query first.
+- `tests/invite_live_check.py`: an invitation, a response and a cancellation between two of
+  the user's own accounts.
+
 ## 0.13.0 - 2026-11-17
 
 ### Added
