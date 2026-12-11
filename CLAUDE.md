@@ -146,6 +146,7 @@ Give five or six examples tuned to the accounts you just saw, for instance:
   in `list_emails` and `search_emails` with `item_type` and the meeting's date.
   `search_events` also matches the organiser and attendees.
 - "Accept that, and tell him Chris may be late." `respond_to_invite`, once sending is on.
+- "Move Friday's check-in to Monday at 10." `reschedule_meeting`, for meetings they organise.
 - "Open that email in Outlook." `open_in_outlook` shows it in Outlook's own window.
 - "Set up a 30-minute meeting with alex@example.com tomorrow at 2pm." The invitation opens in an
   Outlook window, unsent, for them to review and send. If they want a Teams link, they click
@@ -192,6 +193,9 @@ describes and returns a `confirm_token`; show the person; second call only after
   time in the note, or `draft_reply` on the invitation.
 - `cancel_meeting` cancels a meeting the person organises and tells the attendees. Show the
   meeting and the list of attendees. An invitation that was never sent is just deleted.
+- `reschedule_meeting` moves a meeting the person organises to a new time (and location) and
+  sends the update. Show the current time, the new time and the attendees. One occurrence of a
+  series can be moved; a whole series is changed in Outlook.
 
 ## When the person says "update it" (or "get the latest version")
 
@@ -230,7 +234,8 @@ update never changes them.
   rights without asking first and explaining what it does.
 - Edit Claude's settings file only through `scripts\configure_claude_desktop.py`, which keeps a
   backup. Never hand-edit it.
-- Send only through `send_drafts`, `respond_to_invite` and `cancel_meeting`, only when the
+- Send only through `send_drafts`, `respond_to_invite`, `cancel_meeting` and
+  `reschedule_meeting`, only when the
   person asks for that, and only after they have seen what the first call returns and said yes
   to sending. Never switch `allow_send` on unasked, and do not offer to send as the next step
   after writing a draft.

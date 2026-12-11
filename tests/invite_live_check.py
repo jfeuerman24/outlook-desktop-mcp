@@ -168,6 +168,36 @@ async def run(organiser: str, attendee: str):
                 ev = await call("get_event", entry_id=rows[0]["entry_id"])
                 check(ev.get("response_status") == "tentative", "response_status is tentative")
 
+                log("\nreschedule_meeting: preview, then send the update")
+                later = when + timedelta(days=1, hours=1)
+                new_start = later.isoformat(timespec="minutes")
+                r = await call("reschedule_meeting", entry_id=org_event, account=org_name, start=new_start)
+                check(r.get("status") == "preview" and r.get("will_send") is True and r.get("new_start") == new_start,
+                      f"preview: {r.get('meeting', {}).get('start')} -> {r.get('new_start')}")
+                check(r.get("new_end") == (later + timedelta(minutes=30)).isoformat(timespec="minutes"),
+                      "the meeting keeps its length")
+                r = await call("reschedule_meeting", entry_id=org_event, account=org_name, start=new_start,
+                               confirm_token=r["confirm_token"])
+                check(r.get("status") == "meeting_rescheduled" and r.get("sent") is True, "moved and update sent")
+                ev = await call("get_event", entry_id=org_event)
+                check(str(ev.get("start", "")).startswith(new_start), f"the organiser's event is at {ev.get('start')}")
+                # The attendee's calendar moves once Outlook has processed the update; until then
+                # the update sits in the Inbox as a second meeting request carrying the new time.
+                moved, seen = None, []
+                deadline = time.time() + 180
+                while time.time() < deadline and moved is None:
+                    await asyncio.sleep(5)
+                    r = await call("search_events", query=TAG, account=att_name, **window)
+                    rows = r.get("results", r) if isinstance(r, dict) else r
+                    moved = next(("calendar" for x in rows if str(x.get("start", "")).startswith(new_start)), None)
+                    r = await call("list_emails", folder="inbox", account=att_name, start_date=since, count=30)
+                    mail = r.get("results", r) if isinstance(r, dict) else r
+                    seen = [(x.get("item_type"), (x.get("meeting") or {}).get("start")) for x in mail
+                            if isinstance(x, dict) and TAG in x.get("subject", "")]
+                    moved = moved or next(("inbox" for kind, at in seen
+                                           if kind == "meeting_request" and str(at or "").startswith(new_start)), None)
+                check(moved is not None, f"the attendee sees the new time (in the {moved}); inbox items: {seen}")
+
                 log("\ncancel_meeting: preview lists the attendee, then sends")
                 r = await call("cancel_meeting", entry_id=org_event, account=org_name, note="Live check cancellation.")
                 check(r.get("status") == "preview" and r.get("will_send") is True, "preview: a cancellation would be sent")

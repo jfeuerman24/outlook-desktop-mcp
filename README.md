@@ -166,6 +166,7 @@ You have three options:
 | `send_drafts` | **Sends** the emails in an account's Drafts folder, one at a time with a random 20-45 s pause, in the background. Off unless `allow_send` is on; the first call only lists, the second (with its token) sends that list |
 | `respond_to_invite` | **Sends** your accept, tentative or decline to a meeting's organiser, with an optional note. Off unless `allow_send` is on; the first call only describes, the second (with its token) sends |
 | `cancel_meeting` | **Sends** a cancellation for a meeting you organise and removes it; same switch and two calls. A never-sent invitation is simply deleted |
+| `reschedule_meeting` | **Sends** an update moving a meeting you organise to a new time or location; same switch and two calls. One occurrence of a series can be moved |
 | `send_status`, `cancel_send` | Progress of the running send batch; stop the emails that have not gone yet |
 | `update_draft` | Change an existing draft's note, inline answers, subject or recipients instead of making a new one. **Not sent.** |
 | `mark_as_read` | Mark a specific email as read |
@@ -345,9 +346,10 @@ without a recipient, or one Outlook cannot resolve, is skipped and reported. If 
 its own "a program is trying to send" prompt, the batch stops until you have dealt with it;
 check Sent Items before starting again. New meeting invitations are never sent from here.
 
-The same switch covers two calendar actions, each with the same show-then-confirm step:
+The same switch covers three calendar actions, each with the same show-then-confirm step:
 "accept Thursday's invite" (`respond_to_invite`: accept, tentative or decline, with a note)
-and "cancel Friday's check-in" (`cancel_meeting`, for meetings you organise). Outlook's
+"cancel Friday's check-in" (`cancel_meeting`) and "move it to Monday at 10"
+(`reschedule_meeting`), the last two for meetings you organise. Outlook's
 "Propose New Time" is not available to programs; a tentative or decline with the suggestion in
 the note does the same job.
 

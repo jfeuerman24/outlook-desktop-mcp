@@ -3,6 +3,17 @@
 All notable changes to this fork. The version is in `pyproject.toml` and
 `outlook_desktop_mcp.__version__`; `outlook-desktop-mcp.exe --version` and `health_check` report it.
 
+## 0.14.1 - 2026-12-11
+
+### Added
+- **`reschedule_meeting`**: move a meeting the user organises to a new start (and end and
+  location) and send the update to the attendees. Same `allow_send` switch and two calls as
+  `cancel_meeting`: the first returns the current time, the new time and the attendees with a
+  `confirm_token`; the second saves and sends. Without `end` the meeting keeps its length.
+  The invitation's text, Teams link included, is not touched. A never-sent invitation is
+  changed without sending. One occurrence of a recurring series can be moved; a whole
+  series cannot. `update_event` still changes a meeting without telling anyone.
+
 ## 0.14.0 - 2026-12-11
 
 ### Fixed

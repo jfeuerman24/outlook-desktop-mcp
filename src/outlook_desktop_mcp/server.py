@@ -168,9 +168,9 @@ _INSTRUCTIONS = (
     "tools send, under the same allow_send setting and the same two calls (the first only "
     "describes what would go and returns a confirm_token; show the user and ask; send "
     "only after a yes): respond_to_invite accepts, tentatively accepts or declines an "
-    "invitation the user received, and cancel_meeting cancels a meeting the user "
-    "organises and tells the attendees. New meeting invitations are never sent by this "
-    "server.\n\n"
+    "invitation the user received; cancel_meeting cancels a meeting the user organises "
+    "and tells the attendees; reschedule_meeting moves one to a new time and sends the "
+    "update. New meeting invitations are never sent by this server.\n\n"
     "INVITATIONS ARE IN THE INBOX TOO. list_emails and search_emails return meeting "
     "requests, cancellations and attendees' responses beside emails, each with item_type "
     "and a meeting block (start, end, organizer, your_response). An email has no "
@@ -222,7 +222,8 @@ _INSTRUCTIONS = (
     "cancel_send\n"
     "- Calendar: list_calendars, list events, get_event (attendee responses, recurrence), "
     "create appointments (recurring too), draft_meeting (invitations unsent; recurring too), "
-    "respond_to_invite and cancel_meeting (both send; off unless allow_send is on), "
+    "respond_to_invite, cancel_meeting and reschedule_meeting (all three send; off unless "
+    "allow_send is on), "
     "draft_forward_event (an invitation forwarded, unsent), move_event (to another calendar "
     "or account), update and delete (one occurrence or the series; not organised meetings), "
     "search events (subject, organiser, attendees)\n"
@@ -2897,7 +2898,8 @@ async def update_event(
     Modifies properties of an appointment or meeting. Only the fields you
     provide will be updated; omitted fields remain unchanged. The change is
     saved, not sent: for a meeting the user organises, attendees are not
-    notified until the user opens it in Outlook and presses Send Update.
+    notified until the user opens it in Outlook and presses Send Update. To
+    move such a meeting and tell the attendees, use reschedule_meeting.
 
     On a recurring series the change applies to every occurrence unless
     occurrence_date names one; the result's scope says which happened.
@@ -3154,6 +3156,42 @@ def _meeting_brief(appt) -> dict:
     }
 
 
+def _organised_meeting(namespace, entry_id: str, account: str, occurrence_date: str, whole_series: bool,
+                       series_hint: str):
+    """``(event, error dict)``: a meeting the user organises, or the one occurrence named. A
+    recurring series without ``occurrence_date`` is returned only when ``whole_series`` is set."""
+    if account:
+        item = namespace.GetItemFromID(entry_id, _require_store(namespace, account).StoreID)
+    else:
+        item = namespace.GetItemFromID(entry_id)
+    if int(_safe_get(lambda: item.Class, 0) or 0) != _OL_CLASS_APPOINTMENT:
+        return None, {"error": "Give the entry_id of the event on the calendar."}
+    if int(_safe_get(lambda: item.MeetingStatus, OL_NON_MEETING) or 0) != OL_MEETING:
+        return None, {"error": "The user does not organise that event. delete_event removes a personal "
+                               "appointment or a received meeting; respond_to_invite answers an invitation; "
+                               "update_event changes a personal appointment."}
+    if bool(_safe_get(lambda: item.IsRecurring, False)) and int(_safe_get(lambda: item.RecurrenceState, 0) or 0) == 1:
+        if occurrence_date:
+            occurrence, err = _occurrence_of(item, occurrence_date)
+            return (occurrence, None) if occurrence is not None else (None, json.loads(err))
+        if not whole_series:
+            return None, {"error": "That is a recurring series. " + series_hint}
+    return item, None
+
+
+def _was_invited(item) -> bool:
+    """Whether the invitation ever went out. Unreadable counts as sent, the careful reading."""
+    try:
+        return bool(item.PropertyAccessor.GetProperty(_PR_F_INVITED))
+    except Exception:
+        return True
+
+
+def _other_attendees(item) -> list[dict]:
+    people, _groups = attendee_responses(item)
+    return [p for p in people if p["response"] != "organized"]
+
+
 @mcp.tool()
 async def respond_to_invite(entry_id: str, response: str, note: str = "", account: str = "",
                             confirm_token: str = "") -> str:
@@ -3299,35 +3337,11 @@ async def cancel_meeting(entry_id: str, note: str = "", account: str = "", occur
     key = (entry_id, note, (occurrence_date or "").strip(), bool(whole_series))
 
     def _target(namespace, entry_id, account, occurrence_date, whole_series):
-        """``(event, error dict)``: the organised meeting or the one occurrence to cancel."""
-        if account:
-            item = namespace.GetItemFromID(entry_id, _require_store(namespace, account).StoreID)
-        else:
-            item = namespace.GetItemFromID(entry_id)
-        if int(_safe_get(lambda: item.Class, 0) or 0) != _OL_CLASS_APPOINTMENT:
-            return None, {"error": "Give the entry_id of the event on the calendar."}
-        if int(_safe_get(lambda: item.MeetingStatus, OL_NON_MEETING) or 0) != OL_MEETING:
-            return None, {"error": "The user does not organise that event. delete_event removes a personal "
-                                   "appointment or a received meeting; respond_to_invite declines an invitation."}
-        if bool(_safe_get(lambda: item.IsRecurring, False)) and int(_safe_get(lambda: item.RecurrenceState, 0) or 0) == 1:
-            if occurrence_date:
-                occurrence, err = _occurrence_of(item, occurrence_date)
-                return (occurrence, None) if occurrence is not None else (None, json.loads(err))
-            if not whole_series:
-                return None, {"error": "That is a recurring series. Pass occurrence_date to cancel one occurrence, "
-                                       "or whole_series=true to cancel them all."}
-        return item, None
+        return _organised_meeting(namespace, entry_id, account, occurrence_date, whole_series,
+                                  series_hint="Pass occurrence_date to cancel one occurrence, or "
+                                              "whole_series=true to cancel them all.")
 
-    def _invited(item) -> bool:
-        """Whether the invitation ever went out. Unreadable counts as sent, the careful reading."""
-        try:
-            return bool(item.PropertyAccessor.GetProperty(_PR_F_INVITED))
-        except Exception:
-            return True
-
-    def _attendees(item) -> list[dict]:
-        people, _groups = attendee_responses(item)
-        return [p for p in people if p["response"] != "organized"]
+    _invited, _attendees = _was_invited, _other_attendees
 
     def _preview(outlook, namespace, entry_id, account, occurrence_date, whole_series):
         item, error = _target(namespace, entry_id, account, occurrence_date, whole_series)
@@ -3380,6 +3394,121 @@ async def cancel_meeting(entry_id: str, note: str = "", account: str = "", occur
                           indent=2, default=str)
     except Exception as e:
         return f"Error cancelling the meeting: {format_com_error(e)}"
+
+
+@mcp.tool()
+async def reschedule_meeting(entry_id: str, start: str, end: str = "", location: str = "", account: str = "",
+                             occurrence_date: str = "", confirm_token: str = "") -> str:
+    """Move a meeting the user organises to a new time (and optionally a new
+    location). THIS SENDS an update to every attendee, so it is off until the
+    allow_send setting is on and it takes two calls:
+
+    1. Call it without confirm_token. Nothing is sent or changed. It returns
+       the meeting, its current and new times, the attendees who would be
+       told, and a confirm_token.
+    2. Show the user that in the chat (old time, new time, who is told) and
+       ask, as its own question, whether to send the update.
+    3. Only after a yes, call it again with the same arguments plus the
+       confirm_token.
+
+    The text of the invitation (including a Teams link) is left as it is. An
+    invitation that was never sent is simply changed and nothing is sent. On a
+    recurring series only one occurrence can be moved (occurrence_date); the
+    user changes a whole series in Outlook. An update cannot be recalled. To
+    change a meeting without telling anyone, or a personal appointment, use
+    update_event. A meeting someone else organises cannot be moved from here.
+
+    Args:
+        entry_id: EntryID of the event (from list_events, search_events or get_event).
+        start: New start, ISO 8601 ("2026-12-14T11:00").
+        end: Optional. New end. Default: the meeting keeps its length.
+        location: Optional. New location. Default: unchanged.
+        account: Optional. Account display name (or substring). Only needed
+            if entry_id is ambiguous across stores.
+        occurrence_date: Recurring series only: the current date of the one
+            occurrence to move ("2026-11-10").
+        confirm_token: The token from the first call, once the user has agreed.
+
+    Returns:
+        Without a token: JSON with status "preview", sent=false, the meeting,
+        current and new start and end, attendees, will_send and confirm_token.
+        With a token: status "meeting_rescheduled" with sent true or false.
+    """
+    if not settings.get("allow_send"):
+        return json.dumps({"error": _SEND_OFF, "sent": False})
+    try:
+        new_start = _parse_date(start)
+        new_end = _parse_date(end) if (end or "").strip() else None
+    except ValueError:
+        return json.dumps({"error": "start and end must be ISO 8601, e.g. 2026-12-14T11:00.", "sent": False})
+    if new_end is not None and new_end <= new_start:
+        return json.dumps({"error": "end must be after start.", "sent": False})
+    location = (location or "").strip()
+    key = (entry_id, start.strip(), (end or "").strip(), location, (occurrence_date or "").strip())
+
+    def _plan(namespace, entry_id, account, occurrence_date):
+        """``(event, new end, error dict)`` for the organised meeting or occurrence to move."""
+        item, error = _organised_meeting(namespace, entry_id, account, occurrence_date, whole_series=False,
+                                         series_hint="Pass occurrence_date to move one occurrence; a whole series "
+                                                     "is changed in Outlook.")
+        if error:
+            return None, None, error
+        length = timedelta(minutes=int(_safe_get(lambda: item.Duration, 30) or 30))
+        return item, new_end or (new_start + length), None
+
+    def _preview(outlook, namespace, entry_id, account, occurrence_date):
+        item, until, error = _plan(namespace, entry_id, account, occurrence_date)
+        if error:
+            return error
+        attendees = _other_attendees(item)
+        out = {"meeting": _meeting_brief(item), "attendees": attendees,
+               "new_start": new_start.isoformat(timespec="minutes"), "new_end": until.isoformat(timespec="minutes"),
+               "will_send": _was_invited(item) and bool(attendees),
+               "scope": "one occurrence" if occurrence_date else "the meeting"}
+        if location:
+            out["new_location"] = location
+        return out
+
+    def _move(outlook, namespace, entry_id, account, occurrence_date):
+        item, until, error = _plan(namespace, entry_id, account, occurrence_date)
+        if error:
+            return error
+        was = {"start": iso(_safe_get(lambda: item.Start)), "end": iso(_safe_get(lambda: item.End))}
+        attendees = _other_attendees(item)
+        send = _was_invited(item) and bool(attendees)
+        item.Start = _com_date(new_start.isoformat())
+        item.End = _com_date(until.isoformat())
+        if location:
+            item.Location = location
+        item.Save()
+        out = {"status": "meeting_rescheduled", "sent": False, "was": was, "meeting": _meeting_brief(item)}
+        if send:
+            item.Send()
+            out["sent"] = True
+            out["told"] = [a["name"] for a in attendees]
+        else:
+            out["note"] = "The invitation had never been sent, so the meeting was changed and nobody was told."
+        return out
+
+    try:
+        if not (confirm_token or "").strip():
+            found = await bridge.call(_preview, entry_id, account, occurrence_date)
+            if "error" in found:
+                return json.dumps({**found, "sent": False}, indent=2, default=str)
+            return json.dumps({
+                "status": "preview", "sent": False, **found,
+                "confirm_token": _issue_token("reschedule", key),
+                "note": ("Nothing has been sent or changed. Show the user the current time, the new time and the "
+                         "attendees, and ask whether to send the update; only after a yes, call again with the "
+                         "same arguments and confirm_token." if found["will_send"] else
+                         "This invitation was never sent, so the change tells nobody. Ask the user, then call "
+                         "again with the same arguments and confirm_token."),
+            }, indent=2, default=str)
+        if error := _token_error("reschedule", key, confirm_token):
+            return json.dumps({"error": error, "sent": False})
+        return json.dumps(await bridge.call(_move, entry_id, account, occurrence_date), indent=2, default=str)
+    except Exception as e:
+        return f"Error rescheduling the meeting: {format_com_error(e)}"
 
 
 # =====================================================================
